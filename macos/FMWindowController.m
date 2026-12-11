@@ -66,6 +66,10 @@ static NSAlert *FMAlert(void) {
     NSTask *_task;
     NSString *_runningFolder;
     BOOL _opened, _closing, _probing;
+    // The macro's own run state, from a file it writes: 0 stopping, 1 starting, 2 running, 4 reconnecting,
+    // 6 paused, 3 ready. -1 until it writes one, which older versions never do.
+    NSInteger _macroState;
+    NSString *_stateFile;
     // What to do once the running macro has closed.
     void (^_afterClose)(void);
     // The version picker while it is open.
@@ -297,7 +301,21 @@ static NSAlert *FMAlert(void) {
 
 // What the running macro is doing, in a word.
 - (NSString *)runWord {
-    return _closing ? @"Closing" : _opened ? @"Opened" : @"Launching";
+    if (_closing) return @"Closing";
+    if (!_opened) return @"Launching";
+    switch (_macroState) {
+        case 0: return @"Stopping";
+        case 1: return @"Starting";
+        case 2: return @"Running";
+        case 4: return @"Reconnecting";
+        case 6: return @"Paused";
+        default: return @"Opened";
+    }
+}
+
+// Green while the macro is at rest or running, honey while it's changing or held.
+- (BOOL)runSettled {
+    return _opened && !_closing && _macroState != 0 && _macroState != 1 && _macroState != 4 && _macroState != 6;
 }
 
 - (FMInstance *)instanceInFolder:(NSString *)folder {
@@ -355,13 +373,14 @@ static NSAlert *FMAlert(void) {
     NSString *detail = _notice;
     if (running) {
         _state.stringValue = [self runWord];
-        _stateDot.layer.backgroundColor = (_opened && !_closing ? FMLive : FMHoney).CGColor;
+        _stateDot.layer.backgroundColor = ([self runSettled] ? FMLive : FMHoney).CGColor;
         if (!_opened && !_closing) detail = @"Waiting for its window to open.";
     } else {
         _state.stringValue = @"Not running";
         _stateDot.layer.backgroundColor = FMIdle.CGColor;
         FMInstance *other = _task ? [self instanceInFolder:_runningFolder] : nil;
-        NSString *otherState = _closing ? @"closing" : _opened ? @"open" : @"launching";
+        NSString *otherState = [[self runWord] lowercaseString];
+        if ([otherState isEqualToString:@"opened"]) otherState = @"open";
         if (!detail.length && other) detail = [NSString stringWithFormat:@"“%@” is %@.", other.name, otherState];
     }
     _detail.stringValue = detail ?: @"";
@@ -635,6 +654,10 @@ static NSAlert *FMAlert(void) {
     NSMutableDictionary *environment = [[NSProcessInfo processInfo].environment mutableCopy];
     environment[@"PYTHONUNBUFFERED"] = @"1";
     if (addon) environment[@"PYTHONPATH"] = addon;
+    // The macro writes its run state here as it changes.
+    _stateFile = [instance.path stringByAppendingPathComponent:@"run_state"];
+    [[NSFileManager defaultManager] removeItemAtPath:_stateFile error:nil];
+    environment[@"FUZZY_RUN_STATE_FILE"] = _stateFile;
     task.environment = environment;
     task.standardOutput = log;
     task.standardError = log;
@@ -651,6 +674,7 @@ static NSAlert *FMAlert(void) {
     _runningFolder = instance.folder;
     _opened = NO;
     _notice = nil;
+    _macroState = -1;
     [self reloadSelecting:instance.folder];
 }
 
@@ -671,6 +695,7 @@ static NSAlert *FMAlert(void) {
     _task = nil;
     _runningFolder = nil;
     _opened = _closing = NO;
+    _macroState = -1;
     BOOL clean = task.terminationStatus == 0 || task.terminationReason == NSTaskTerminationReasonUncaughtSignal;
     _notice = clean ? nil : @"Stopped with an error. The log shows what happened.";
     [self reloadSelecting:[self selected].folder];
@@ -785,7 +810,19 @@ static NSAlert *FMAlert(void) {
 - (void)tick:(NSTimer *)timer {
     [self pollLog];
     [self probeWindow];
+    [self readMacroState];
     if (!_setup.hidden) [_setup refreshPermissions];
+}
+
+// Follows the run state the macro writes to its file.
+- (void)readMacroState {
+    if (!_task || !_opened || _closing) return;
+    NSString *text = [NSString stringWithContentsOfFile:_stateFile encoding:NSUTF8StringEncoding error:nil];
+    NSInteger state = -1;
+    if (![[NSScanner scannerWithString:text ?: @""] scanInteger:&state]) state = -1;
+    if (state == _macroState) return;
+    _macroState = state;
+    [self reloadSelecting:[self selected].folder];
 }
 
 // The macro has its window open once a browser connects to it. Until then it's still launching.
