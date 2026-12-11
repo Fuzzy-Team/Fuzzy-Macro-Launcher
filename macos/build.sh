@@ -14,8 +14,8 @@ rm -rf "$OUT"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 # Each CPU gets its own oldest macOS: Apple Silicon starts at 11.
-SOURCES=("$HERE/main.m" "$HERE/FMLauncher.m" "$HERE/FMWindowController.m")
-FLAGS=(-fobjc-arc -O2 -Wall -Werror -Wno-deprecated-declarations -Werror=unguarded-availability-new -framework Cocoa -framework QuartzCore)
+SOURCES=("$HERE/main.m" "$HERE/FMStyle.m" "$HERE/FMPermissions.m" "$HERE/FMSetupView.m" "$HERE/FMLauncher.m" "$HERE/FMWindowController.m")
+FLAGS=(-fobjc-arc -O2 -Wall -Werror -Wno-deprecated-declarations -Werror=unguarded-availability-new -framework Cocoa -framework QuartzCore -framework IOKit)
 clang -arch x86_64 -mmacosx-version-min=10.12 "${FLAGS[@]}" "${SOURCES[@]}" -o "$OUT/x86_64"
 clang -arch arm64 -mmacosx-version-min=11.0 "${FLAGS[@]}" "${SOURCES[@]}" -o "$OUT/arm64"
 lipo -create "$OUT/x86_64" "$OUT/arm64" -output "$APP/Contents/MacOS/$NAME"

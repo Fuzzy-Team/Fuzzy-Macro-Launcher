@@ -23,6 +23,7 @@ static NSMenuItem *FMItem(NSString *title, SEL action, NSString *key) {
     NSMenu *menu = [NSMenu new];
     [menu addItem:FMMenu(name, @[
         FMItem([@"About " stringByAppendingString:name], @selector(orderFrontStandardAboutPanel:), @""),
+        FMItem(@"Setup…", @selector(showSetup:), @""),
         [NSMenuItem separatorItem],
         FMItem([@"Hide " stringByAppendingString:name], @selector(hide:), @"h"),
         [NSMenuItem separatorItem],

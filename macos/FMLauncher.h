@@ -32,8 +32,8 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 - (NSArray<FMInstance *> *)instances;
 - (FMInstance *)createInstanceNamed:(NSString *)name error:(NSError **)error;
 // Fuzzy Macro folders already on this Mac that aren't instances yet (and weren't removed earlier). This
-// walks folders, so call it off the main thread.
-- (NSArray<NSString *> *)findInstallations;
+// walks folders, so call it off the main thread. progress, if given, is told which folder it's in.
+- (NSArray<NSString *> *)findInstallationsWithProgress:(FMProgress)progress;
 // Makes instances of those folders, and remembers them so removing one keeps it gone.
 - (NSArray<FMInstance *> *)adoptInstallations:(NSArray<NSString *> *)paths;
 // An instance for a folder the user picked, or the one it already has. nil with error when it isn't Fuzzy Macro.
@@ -42,6 +42,10 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 - (BOOL)trashInstance:(FMInstance *)instance error:(NSError **)error;
 - (NSMutableDictionary *)settings;
 - (void)saveSettings:(NSDictionary *)settings;
+// Whether the macro with this process id has its window open. The window is a browser talking to the
+// macro's local web server, so a connection to that server means it's open. This runs lsof, so call it
+// off the main thread.
+- (BOOL)macroWindowOpen:(pid_t)pid;
 
 // These use the network and block, so call them off the main thread.
 // Releases this Mac can run, newest first.

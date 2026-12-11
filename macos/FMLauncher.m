@@ -340,13 +340,18 @@ static void FMSearch(NSString *root, int depth, NSMutableArray *found) {
     }
 }
 
-- (NSArray<NSString *> *)findInstallations {
+- (NSArray<NSString *> *)findInstallationsWithProgress:(FMProgress)progress {
     NSString *home = NSHomeDirectory();
     NSMutableArray *found = [NSMutableArray array];
     // Downloads, the Desktop and Documents hold the unzipped folder, sometimes inside another folder.
-    for (NSString *folder in @[@"Desktop", @"Documents", @"Downloads"]) FMSearch([home stringByAppendingPathComponent:folder], 3, found);
-    FMSearch(home, 1, found);
-    FMSearch(@"/Applications", 1, found);
+    NSArray *places = @[@[@"Desktop", @3], @[@"Documents", @3], @[@"Downloads", @3], @[@"your home folder", @1], @[@"Applications", @1]];
+    for (NSUInteger i = 0; i < places.count; i++) {
+        NSString *name = places[i][0];
+        if (progress) progress((double)i / places.count, [@"Looking in " stringByAppendingString:name]);
+        NSString *root = i < 3 ? [home stringByAppendingPathComponent:name] : i == 3 ? home : @"/Applications";
+        FMSearch(root, [places[i][1] intValue], found);
+    }
+    if (progress) progress(1, @"");
 
     NSMutableSet *known = [NSMutableSet setWithArray:[self settings][@"seen"] ?: @[]];
     for (FMInstance *instance in [self instances]) {
@@ -412,6 +417,24 @@ static void FMSearch(NSString *root, int depth, NSMutableArray *found) {
 
 - (void)saveSettings:(NSDictionary *)settings {
     FMWriteJSON(settings, [self.root stringByAppendingPathComponent:@"launcher.json"]);
+}
+
+- (BOOL)macroWindowOpen:(pid_t)pid {
+    NSString *sockets = FMOutput(@"/usr/sbin/lsof", @[@"-nP", @"-a", @"-iTCP", @"-p", [NSString stringWithFormat:@"%d", pid]]);
+    if (!sockets) return NO;
+    static NSRegularExpression *socket;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        socket = [NSRegularExpression regularExpressionWithPattern:@"TCP (?:127\\.0\\.0\\.1|\\[::1\\]|localhost):(\\d+)(->\\S+)? \\((LISTEN|ESTABLISHED)\\)"
+                                                           options:0 error:nil];
+    });
+    NSMutableSet *servers = [NSMutableSet set], *clients = [NSMutableSet set];
+    [socket enumerateMatchesInString:sockets options:0 range:NSMakeRange(0, sockets.length)
+                          usingBlock:^(NSTextCheckingResult *match, NSMatchingFlags flags, BOOL *stop) {
+        BOOL listening = [[sockets substringWithRange:[match rangeAtIndex:3]] isEqualToString:@"LISTEN"];
+        [(listening ? servers : clients) addObject:[sockets substringWithRange:[match rangeAtIndex:1]]];
+    }];
+    return [servers intersectsSet:clients];
 }
 
 #pragma mark Manifest

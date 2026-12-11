@@ -1,36 +1,11 @@
 #import "FMWindowController.h"
 #import <QuartzCore/QuartzCore.h>
 #import "FMLauncher.h"
+#import "FMStyle.h"
+#import "FMPermissions.h"
+#import "FMSetupView.h"
 #include <signal.h>
 
-// The macro's own dark theme and its Poppins type, so both feel like one product.
-static NSColor *FMColor(uint32_t rgb, CGFloat alpha) {
-    return [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.0 green:((rgb >> 8) & 255) / 255.0
-                                blue:(rgb & 255) / 255.0 alpha:alpha];
-}
-#define FMBackground FMColor(0x121212, 1)
-#define FMSurface FMColor(0x1E1E1E, 1)
-#define FMSurfaceHover FMColor(0x2C2C2C, 1)
-#define FMBorder FMColor(0x333333, 1)
-#define FMText FMColor(0xE0E0E0, 1)
-#define FMDim FMColor(0xA0A0A0, 1)
-#define FMHoney FMColor(0xAB8062, 1)
-#define FMHoneyHover FMColor(0xCD9975, 1)
-#define FMDanger FMColor(0xF04747, 1)
-
-static NSFont *FMType(NSString *weight, CGFloat size) {
-    NSFont *font = [NSFont fontWithName:[@"Poppins-" stringByAppendingString:weight] size:size];
-    return font ?: ([weight isEqualToString:@"Regular"] ? [NSFont systemFontOfSize:size] : [NSFont boldSystemFontOfSize:size]);
-}
-
-static NSTextField *FMLabel(NSString *text, CGFloat size, NSString *weight, NSColor *color) {
-    NSTextField *label = [NSTextField labelWithString:text];
-    label.font = FMType(weight, size);
-    label.textColor = color;
-    label.lineBreakMode = NSLineBreakByTruncatingTail;
-    label.translatesAutoresizingMaskIntoConstraints = NO;
-    return label;
-}
 
 // Alerts are dark too, on every macOS version.
 static NSAlert *FMAlert(void) {
@@ -38,140 +13,6 @@ static NSAlert *FMAlert(void) {
     alert.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameVibrantDark];
     return alert;
 }
-
-// macOS 27 can stop Chrome from reading its own files when it's started through this app, unless the app
-// has Google Chrome turned on under Files & Folders. Chrome then quits without a window and macOS shows
-// no prompt, so Launch checks first. Reading the folder fails with "not permitted" while the switch is off.
-static BOOL FMChromeBlocked(void) {
-    NSString *folder = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Google/Chrome"];
-    NSFileManager *files = [NSFileManager defaultManager];
-    if (![files fileExistsAtPath:folder]) return NO;
-    NSError *error = nil;
-    [files contentsOfDirectoryAtPath:folder error:&error];
-    return error.code == NSFileReadNoPermissionError;
-}
-
-typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMButtonDangerous };
-
-// Every button in the window. Primary is the honey Launch button, which turns red while the macro runs.
-@interface FMButton : NSButton
-@property (nonatomic) FMButtonStyle style;
-@property (nonatomic) BOOL running;
-@end
-
-@implementation FMButton {
-    BOOL _hover;
-}
-
-- (instancetype)initWithTitle:(NSString *)title style:(FMButtonStyle)style target:(id)target action:(SEL)action {
-    if ((self = [super init])) {
-        _style = style;
-        self.bordered = NO;
-        self.wantsLayer = YES;
-        self.focusRingType = NSFocusRingTypeNone;
-        self.layer.cornerRadius = style == FMButtonPrimary ? 10 : 8;
-        self.layer.borderWidth = style == FMButtonPrimary ? 0 : 1;
-        self.translatesAutoresizingMaskIntoConstraints = NO;
-        self.target = target;
-        self.action = action;
-        self.title = title;
-        [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
-            options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect owner:self userInfo:nil]];
-    }
-    return self;
-}
-
-- (void)restyle {
-    NSColor *fill, *ink, *border = FMBorder;
-    if (_style == FMButtonPrimary) {
-        BOOL lit = _hover && self.enabled;
-        fill = _running ? (lit ? FMColor(0xF46A6A, 1) : FMDanger) : (lit ? FMHoneyHover : FMHoney);
-        ink = _running ? [NSColor whiteColor] : FMBackground;
-    } else {
-        fill = _hover && self.enabled ? FMSurfaceHover : FMSurface;
-        ink = _style == FMButtonDangerous ? FMDanger : FMText;
-    }
-    if (self.isHighlighted) fill = [fill blendedColorWithFraction:0.2 ofColor:[NSColor blackColor]] ?: fill;
-    self.layer.backgroundColor = fill.CGColor;
-    self.layer.borderColor = border.CGColor;
-    NSMutableParagraphStyle *center = [NSMutableParagraphStyle new];
-    center.alignment = NSTextAlignmentCenter;
-    self.attributedTitle = [[NSAttributedString alloc] initWithString:self.title attributes:@{
-        NSFontAttributeName: FMType(_style == FMButtonPrimary ? @"SemiBold" : @"Medium", _style == FMButtonPrimary ? 17 : 13),
-        NSForegroundColorAttributeName: ink,
-        NSParagraphStyleAttributeName: center,
-    }];
-}
-
-- (void)setTitle:(NSString *)title { [super setTitle:title]; [self restyle]; }
-- (void)setRunning:(BOOL)running { _running = running; [self restyle]; }
-- (void)setHighlighted:(BOOL)highlighted { [super setHighlighted:highlighted]; [self restyle]; }
-- (void)setEnabled:(BOOL)enabled {
-    [super setEnabled:enabled];
-    self.alphaValue = enabled ? 1 : 0.4;
-    [self restyle];
-}
-- (void)mouseEntered:(NSEvent *)event { _hover = YES; [self restyle]; }
-- (void)mouseExited:(NSEvent *)event { _hover = NO; [self restyle]; }
-- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
-- (void)resetCursorRects { [self addCursorRect:self.bounds cursor:[NSCursor pointingHandCursor]]; }
-- (NSSize)intrinsicContentSize { return NSMakeSize(NSViewNoIntrinsicMetric, _style == FMButtonPrimary ? 54 : 38); }
-@end
-
-// A thin bar in the macro's honey colour. Indeterminate shows a segment sliding across.
-@interface FMProgressBar : NSView
-@property (nonatomic) double doubleValue;
-@property (nonatomic) BOOL indeterminate;
-- (void)startAnimation:(id)sender;
-- (void)stopAnimation:(id)sender;
-@end
-
-@implementation FMProgressBar {
-    CALayer *_fill;
-}
-
-- (instancetype)init {
-    if ((self = [super init])) {
-        self.wantsLayer = YES;
-        self.translatesAutoresizingMaskIntoConstraints = NO;
-        self.layer.backgroundColor = FMSurfaceHover.CGColor;
-        self.layer.cornerRadius = 3;
-        self.layer.masksToBounds = YES;
-        _fill = [CALayer layer];
-        _fill.backgroundColor = FMHoney.CGColor;
-        _fill.cornerRadius = 3;
-        [self.layer addSublayer:_fill];
-    }
-    return self;
-}
-
-- (NSSize)intrinsicContentSize { return NSMakeSize(NSViewNoIntrinsicMetric, 6); }
-
-- (void)layout {
-    [super layout];
-    CGFloat width = self.bounds.size.width, height = self.bounds.size.height;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    _fill.frame = CGRectMake(0, 0, _indeterminate ? width * 0.3 : width * MIN(MAX(_doubleValue, 0), 100) / 100, height);
-    [CATransaction commit];
-}
-
-- (void)setDoubleValue:(double)value { _doubleValue = value; [self setNeedsLayout:YES]; }
-- (void)setIndeterminate:(BOOL)indeterminate { _indeterminate = indeterminate; [self setNeedsLayout:YES]; }
-
-- (void)startAnimation:(id)sender {
-    if ([_fill animationForKey:@"slide"]) return;
-    CGFloat width = self.bounds.size.width;
-    CABasicAnimation *slide = [CABasicAnimation animationWithKeyPath:@"position.x"];
-    slide.fromValue = @(-width * 0.15);
-    slide.toValue = @(width * 1.15);
-    slide.duration = 1.3;
-    slide.repeatCount = HUGE_VALF;
-    [_fill addAnimation:slide forKey:@"slide"];
-}
-
-- (void)stopAnimation:(id)sender { [_fill removeAnimationForKey:@"slide"]; }
-@end
 
 // An instance in the sidebar: the selected one gets a soft honey tint and honey text.
 @interface FMRowView : NSTableRowView
@@ -199,23 +40,41 @@ typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMBu
     NSArray<FMInstance *> *_instances;
     NSArray<FMRelease *> *_releases;
     NSTableView *_table;
-    NSTextField *_title, *_subtitle, *_status;
+    NSTextField *_title, *_subtitle, *_state, *_detail;
     FMButton *_play;
-    FMButton *_newButton, *_addButton, *_removeButton;
+    // Permissions and the search for macros, over the instance's side of the window while it shows.
+    FMSetupView *_setup;
+    BOOL _scanning;
+    FMButton *_newButton, *_addButton, *_folderButton, *_renameButton, *_removeButton;
+    // The buttons that change the instance, off while its macro runs.
     NSArray<FMButton *> *_actions;
-    NSView *_actionGrid;
-    FMButton *_logButton;
+    // Everything that belongs to the selected instance, hidden when there is none.
+    NSArray<NSView *> *_instanceViews;
+    NSView *_stateDot;
+    NSView *_stateBox;
+    NSLayoutConstraint *_stateLeading;
     FMProgressBar *_progress;
+    NSTextView *_logView;
+    NSString *_logFolder;
+    unsigned long long _logOffset;
+    BOOL _logEmpty;
     BOOL _busy;
+    NSString *_busyMessage;
+    // A note under the state, like "Stopped with an error", until the next launch.
+    NSString *_notice;
+    // The macro: started, then its window opened, then closing. Only one runs at a time.
     NSTask *_task;
     NSString *_runningFolder;
+    BOOL _opened, _closing, _probing;
+    // What to do once the running macro has closed.
+    void (^_afterClose)(void);
     // The version picker while it is open.
     NSPopUpButton *_versionPopup;
     NSString *_pickerCurrent;
 }
 
 - (instancetype)init {
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 900, 540)
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 900, 600)
                                                    styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                                                              NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable |
                                                              NSWindowStyleMaskFullSizeContentView
@@ -233,26 +92,20 @@ typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMBu
         window.frameAutosaveName = @"Main";
         [self buildInterface];
         [self reloadSelecting:[_launcher settings][@"selected"]];
-        [self findExisting];
+        if ([_launcher settings][@"setupDone"]) [self findExisting]; else [self showSetup:nil];
+        // Follows the log as the macro writes it, and notices when the macro's window opens.
+        [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     }
     return self;
 }
 
 #pragma mark - Layout
 
-- (NSView *)panel:(NSColor *)color {
-    NSView *view = [NSView new];
-    view.wantsLayer = YES;
-    view.layer.backgroundColor = color.CGColor;
-    view.translatesAutoresizingMaskIntoConstraints = NO;
-    return view;
-}
-
 - (void)buildInterface {
     NSView *content = self.window.contentView;
 
-    NSView *sidebar = [self panel:FMSurface];
-    NSView *divider = [self panel:FMBorder];
+    NSView *sidebar = FMPanel(FMSurface);
+    NSView *divider = FMPanel(FMBorder);
     NSTextField *header = FMLabel(@"Instances", 12, @"Medium", FMDim);
 
     NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"instance"];
@@ -283,36 +136,79 @@ typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMBu
     _play = [[FMButton alloc] initWithTitle:@"Launch" style:FMButtonPrimary target:self action:@selector(play:)];
     _play.keyEquivalent = @"\r";
 
-    _logButton = [[FMButton alloc] initWithTitle:@"Open Log" style:FMButtonQuiet target:self action:@selector(openLog:)];
-    FMButton *change = [[FMButton alloc] initWithTitle:@"Change Version…" style:FMButtonQuiet target:self action:@selector(changeVersion:)];
-    FMButton *repair = [[FMButton alloc] initWithTitle:@"Repair" style:FMButtonQuiet target:self action:@selector(repair:)];
-    FMButton *folder = [[FMButton alloc] initWithTitle:@"Open Folder" style:FMButtonQuiet target:self action:@selector(openFolder:)];
-    FMButton *rename = [[FMButton alloc] initWithTitle:@"Rename…" style:FMButtonQuiet target:self action:@selector(rename:)];
-    _removeButton = [[FMButton alloc] initWithTitle:@"Delete…" style:FMButtonDangerous target:self action:@selector(delete:)];
-    FMButton *remove = _removeButton;
-    _actions = @[change, repair, folder, _logButton, rename, remove];
-    NSStackView *top = [NSStackView stackViewWithViews:@[change, repair, folder]];
-    NSStackView *bottom = [NSStackView stackViewWithViews:@[_logButton, rename, remove]];
-    for (NSStackView *row in @[top, bottom]) {
-        row.spacing = 10;
-        row.distribution = NSStackViewDistributionFillEqually;
-    }
-    NSStackView *grid = [NSStackView stackViewWithViews:@[top, bottom]];
-    grid.orientation = NSUserInterfaceLayoutOrientationVertical;
-    grid.spacing = 10;
-    grid.alignment = NSLayoutAttributeLeading;
-    grid.translatesAutoresizingMaskIntoConstraints = NO;
-    _actionGrid = grid;
-
-    _status = FMLabel(@"", 12, @"Regular", FMDim);
+    // What the macro is doing, beside the button that controls it. While the launcher works, it shows
+    // that work and its progress instead.
+    _stateDot = FMPanel(FMIdle);
+    _stateDot.layer.cornerRadius = 4;
+    _state = FMLabel(@"", 15, @"Medium", FMText);
+    _detail = FMLabel(@"", 12, @"Regular", FMDim);
     _progress = [FMProgressBar new];
-    _progress.hidden = YES;
+    NSStackView *stateLine = [NSStackView stackViewWithViews:@[_stateDot, _state]];
+    stateLine.spacing = 8;
+    stateLine.alignment = NSLayoutAttributeCenterY;
+    NSStackView *stateBox = [NSStackView stackViewWithViews:@[stateLine, _detail, _progress]];
+    stateBox.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stateBox.spacing = 4;
+    stateBox.alignment = NSLayoutAttributeLeading;
+    stateBox.translatesAutoresizingMaskIntoConstraints = NO;
+    _stateBox = stateBox;
 
-    for (NSView *view in @[sidebar, divider, header, scroll, _newButton, _addButton, _title, _subtitle, _play, grid, _progress, _status]) {
+    FMButton *change = [[FMButton alloc] initWithTitle:@"Change Version…" style:FMButtonQuiet target:self action:@selector(changeVersion:)];
+    FMButton *repair = [[FMButton alloc] initWithTitle:@"Repair…" style:FMButtonQuiet target:self action:@selector(repair:)];
+    FMButton *folder = [[FMButton alloc] initWithTitle:@"Open Folder" style:FMButtonQuiet target:self action:@selector(openFolder:)];
+    _renameButton = [[FMButton alloc] initWithTitle:@"Rename…" style:FMButtonQuiet target:self action:@selector(rename:)];
+    _removeButton = [[FMButton alloc] initWithTitle:@"Delete…" style:FMButtonDangerous target:self action:@selector(delete:)];
+    _renameButton.compact = _removeButton.compact = YES;
+    _actions = @[change, repair, _renameButton, _removeButton];
+    _folderButton = folder;
+    NSStackView *tools = [NSStackView stackViewWithViews:@[change, repair, folder]];
+    tools.spacing = 10;
+    tools.distribution = NSStackViewDistributionFillEqually;
+    tools.translatesAutoresizingMaskIntoConstraints = NO;
+
+    NSTextField *logHeader = FMLabel(@"Log", 12, @"Medium", FMDim);
+    NSView *logPanel = FMPanel(FMSurface);
+    logPanel.layer.cornerRadius = 8;
+    logPanel.layer.borderWidth = 1;
+    logPanel.layer.borderColor = FMBorder.CGColor;
+    logPanel.layer.masksToBounds = YES;
+    _logView = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 400, 100)];
+    _logView.editable = NO;
+    _logView.drawsBackground = NO;
+    _logView.textContainerInset = NSMakeSize(10, 10);
+    _logView.minSize = NSMakeSize(0, 0);
+    _logView.maxSize = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
+    _logView.verticallyResizable = YES;
+    _logView.horizontallyResizable = NO;
+    _logView.autoresizingMask = NSViewWidthSizable;
+    _logView.textContainer.containerSize = NSMakeSize(400, CGFLOAT_MAX);
+    _logView.textContainer.widthTracksTextView = YES;
+    NSScrollView *logScroll = [NSScrollView new];
+    logScroll.documentView = _logView;
+    logScroll.hasVerticalScroller = YES;
+    logScroll.autohidesScrollers = YES;
+    logScroll.drawsBackground = NO;
+    logScroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [logPanel addSubview:logScroll];
+
+    _instanceViews = @[_play, _renameButton, _removeButton, tools, logHeader, logPanel];
+
+    for (NSView *view in @[sidebar, divider, header, scroll, _newButton, _addButton, _title, _subtitle, _renameButton, _removeButton,
+                           _play, stateBox, tools, logHeader, logPanel]) {
         [content addSubview:view];
     }
+    _setup = [FMSetupView new];
+    _setup.hidden = YES;
+    __weak FMWindowController *weakSelf = self;
+    _setup.done = ^{ [weakSelf finishSetup]; };
+    [content addSubview:_setup];
+    _stateLeading = [stateBox.leadingAnchor constraintEqualToAnchor:_play.trailingAnchor constant:20];
     NSLayoutXAxisAnchor *left = divider.trailingAnchor;
     [NSLayoutConstraint activateConstraints:@[
+        [_setup.topAnchor constraintEqualToAnchor:content.topAnchor],
+        [_setup.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
+        [_setup.leadingAnchor constraintEqualToAnchor:divider.trailingAnchor],
+        [_setup.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
         [sidebar.topAnchor constraintEqualToAnchor:content.topAnchor],
         [sidebar.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
         [sidebar.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
@@ -335,27 +231,43 @@ typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMBu
         [_addButton.trailingAnchor constraintEqualToAnchor:_newButton.trailingAnchor],
         [_addButton.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-18],
 
+        // Who it is: the name and version, with the instance's rename and delete beside them.
         [_title.topAnchor constraintEqualToAnchor:content.topAnchor constant:62],
         [_title.leadingAnchor constraintEqualToAnchor:left constant:44],
-        [_title.trailingAnchor constraintLessThanOrEqualToAnchor:content.trailingAnchor constant:-44],
+        [_title.trailingAnchor constraintLessThanOrEqualToAnchor:_renameButton.leadingAnchor constant:-16],
+        [_removeButton.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-44],
+        [_removeButton.centerYAnchor constraintEqualToAnchor:_title.centerYAnchor],
+        [_renameButton.trailingAnchor constraintEqualToAnchor:_removeButton.leadingAnchor constant:-8],
+        [_renameButton.centerYAnchor constraintEqualToAnchor:_title.centerYAnchor],
         [_subtitle.topAnchor constraintEqualToAnchor:_title.bottomAnchor constant:2],
         [_subtitle.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
         [_subtitle.trailingAnchor constraintLessThanOrEqualToAnchor:content.trailingAnchor constant:-44],
-        [_play.topAnchor constraintEqualToAnchor:_subtitle.bottomAnchor constant:34],
-        [_play.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
-        [_play.widthAnchor constraintEqualToConstant:260],
-        [grid.topAnchor constraintEqualToAnchor:_play.bottomAnchor constant:28],
-        [grid.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
-        [grid.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-44],
-        [top.widthAnchor constraintEqualToAnchor:grid.widthAnchor],
-        [bottom.widthAnchor constraintEqualToAnchor:grid.widthAnchor],
 
-        [_status.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
-        [_status.trailingAnchor constraintLessThanOrEqualToAnchor:content.trailingAnchor constant:-44],
-        [_status.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-26],
-        [_progress.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
-        [_progress.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-44],
-        [_progress.bottomAnchor constraintEqualToAnchor:_status.topAnchor constant:-10],
+        // What it's doing: the launch button and the state of the macro.
+        [_play.topAnchor constraintEqualToAnchor:_subtitle.bottomAnchor constant:28],
+        [_play.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
+        [_play.widthAnchor constraintEqualToConstant:220],
+        _stateLeading,
+        [stateBox.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-44],
+        [stateBox.centerYAnchor constraintEqualToAnchor:_play.centerYAnchor],
+        [_stateDot.widthAnchor constraintEqualToConstant:8],
+        [_stateDot.heightAnchor constraintEqualToConstant:8],
+        [_progress.widthAnchor constraintEqualToAnchor:stateBox.widthAnchor],
+
+        // What to do with it, then its log filling the rest.
+        [tools.topAnchor constraintEqualToAnchor:_play.bottomAnchor constant:22],
+        [tools.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
+        [tools.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-44],
+        [logHeader.topAnchor constraintEqualToAnchor:tools.bottomAnchor constant:26],
+        [logHeader.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
+        [logPanel.topAnchor constraintEqualToAnchor:logHeader.bottomAnchor constant:8],
+        [logPanel.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
+        [logPanel.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-44],
+        [logPanel.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-28],
+        [logScroll.topAnchor constraintEqualToAnchor:logPanel.topAnchor],
+        [logScroll.bottomAnchor constraintEqualToAnchor:logPanel.bottomAnchor],
+        [logScroll.leadingAnchor constraintEqualToAnchor:logPanel.leadingAnchor],
+        [logScroll.trailingAnchor constraintEqualToAnchor:logPanel.trailingAnchor],
     ]];
 }
 
@@ -377,9 +289,27 @@ typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMBu
     [self refresh];
 }
 
+// Whether the selected instance is the one running.
+- (BOOL)selectedRuns {
+    FMInstance *instance = [self selected];
+    return _task && instance && [_runningFolder isEqualToString:instance.folder];
+}
+
+// What the running macro is doing, in a word.
+- (NSString *)runWord {
+    return _closing ? @"Closing" : _opened ? @"Opened" : @"Launching";
+}
+
+- (FMInstance *)instanceInFolder:(NSString *)folder {
+    for (FMInstance *instance in _instances) {
+        if ([instance.folder isEqualToString:folder]) return instance;
+    }
+    return nil;
+}
+
 - (void)refresh {
     FMInstance *instance = [self selected];
-    BOOL running = _task && instance && [_runningFolder isEqualToString:instance.folder];
+    BOOL running = [self selectedRuns];
     BOOL supported = _launcher.platform != nil;
     if (!supported) {
         _title.stringValue = @"Fuzzy Macro can't run on this Mac";
@@ -392,22 +322,55 @@ typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMBu
         NSString *version = instance.version;
         _subtitle.stringValue = version ? [@"Version " stringByAppendingString:version] : @"Files missing";
     }
-    _play.hidden = _actionGrid.hidden = !(supported && instance);
+    // Setup covers the instance, and the sidebar's buttons stay off until it's done.
+    BOOL ready = supported && instance && _setup.hidden;
+    for (NSView *view in _instanceViews) view.hidden = !ready;
     _play.title = running ? @"Close" : @"Launch";
     _play.running = running;
-    _play.enabled = supported && instance && !_busy && (!_task || running);
-    // The log stays readable while the macro runs.
-    BOOL hasLog = instance && [[NSFileManager defaultManager] fileExistsAtPath:instance.logPath];
-    for (FMButton *button in _actions) {
-        button.enabled = button == _logButton ? hasLog : supported && instance && !_busy && !running;
-    }
-    _newButton.enabled = _addButton.enabled = supported && !_busy;
+    // Launching another instance while one runs asks to close it, so only a closing macro blocks it.
+    _play.enabled = ready && !_busy && !_closing;
+    for (FMButton *button in _actions) button.enabled = ready && !_busy && !running;
+    _folderButton.enabled = ready && !_busy;
+    _newButton.enabled = _addButton.enabled = supported && !_busy && _setup.hidden;
     // An instance for a copy the user already had only forgets it; the files stay.
     _removeButton.title = instance.externalPath ? @"Remove…" : @"Delete…";
+    [self showState];
+}
+
+// The state beside the Launch button: the run state of the macro, or the launcher's own work.
+- (void)showState {
+    FMInstance *instance = [self selected];
+    BOOL ready = _launcher.platform && instance && _setup.hidden;
+    BOOL running = [self selectedRuns];
+    _stateBox.hidden = !(ready || _busy);
+    // Without an instance there is no button, so the state takes its place.
+    _stateLeading.constant = ready ? 20 : -220;
+    _progress.hidden = !_busy;
+    _stateDot.hidden = _busy;
+    _detail.hidden = _busy;
+    if (_busy) {
+        _state.stringValue = _busyMessage ?: @"";
+        return;
+    }
+    NSString *detail = _notice;
+    if (running) {
+        _state.stringValue = [self runWord];
+        _stateDot.layer.backgroundColor = (_opened && !_closing ? FMLive : FMHoney).CGColor;
+        if (!_opened && !_closing) detail = @"Waiting for its window to open.";
+    } else {
+        _state.stringValue = @"Not running";
+        _stateDot.layer.backgroundColor = FMIdle.CGColor;
+        FMInstance *other = _task ? [self instanceInFolder:_runningFolder] : nil;
+        NSString *otherState = _closing ? @"closing" : _opened ? @"open" : @"launching";
+        if (!detail.length && other) detail = [NSString stringWithFormat:@"“%@” is %@.", other.name, otherState];
+    }
+    _detail.stringValue = detail ?: @"";
+    _detail.hidden = !detail.length;
 }
 
 - (void)setStatus:(NSString *)message {
-    _status.stringValue = message ?: @"";
+    _notice = message;
+    [self showState];
 }
 
 #pragma mark - Background work
@@ -415,14 +378,21 @@ typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMBu
 // Runs work off the main thread with the window locked, showing its progress.
 - (void)work:(BOOL (^)(FMProgress progress, NSError **error))work done:(void (^)(BOOL ok))done {
     _busy = YES;
+    _busyMessage = @"Working…";
+    _progress.indeterminate = YES;
+    [_progress startAnimation:nil];
     [self refresh];
     FMProgress progress = ^(double fraction, NSString *message) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            self->_progress.hidden = NO;
             self->_progress.indeterminate = fraction < 0;
-            if (fraction < 0) [self->_progress startAnimation:nil];
-            else self->_progress.doubleValue = fraction * 100;
-            [self setStatus:message];
+            if (fraction < 0) {
+                [self->_progress startAnimation:nil];
+            } else {
+                [self->_progress stopAnimation:nil];
+                self->_progress.doubleValue = fraction * 100;
+            }
+            self->_busyMessage = message;
+            [self showState];
         });
     };
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -431,8 +401,7 @@ typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMBu
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_busy = NO;
             [self->_progress stopAnimation:nil];
-            self->_progress.hidden = YES;
-            [self setStatus:@""];
+            [self setStatus:nil];
             if (!ok && error) [self alert:@"Something went wrong" info:error.localizedDescription];
             if (done) done(ok);
             [self reloadSelecting:[self selected].folder];
@@ -548,19 +517,45 @@ typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMBu
     }];
 }
 
-// Fuzzy Macro folders already on this Mac show up on their own, once each.
+// Fuzzy Macro folders already on this Mac show up on their own, once each. Setup shows the search.
 - (void)findExisting {
+    if (_scanning) return;
+    _scanning = YES;
+    FMProgress progress = ^(double fraction, NSString *message) {
+        if (!message.length) return;
+        dispatch_async(dispatch_get_main_queue(), ^{ [self->_setup scanProgress:fraction message:message]; });
+    };
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSArray *found = [self->_launcher findInstallations];
+        NSArray *found = [self->_launcher findInstallationsWithProgress:progress];
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!found.count) return;
-            NSArray *added = [self->_launcher adoptInstallations:found];
-            if (!added.count) return;
-            [self reloadSelecting:[self selected].folder ?: [added.firstObject folder]];
-            [self setStatus:added.count == 1 ? @"Found a Fuzzy Macro on this Mac and added it."
-                                             : [NSString stringWithFormat:@"Found %lu copies of Fuzzy Macro on this Mac and added them.", (unsigned long)added.count]];
+            self->_scanning = NO;
+            NSArray *added = found.count ? [self->_launcher adoptInstallations:found] : @[];
+            NSString *message = @"No new Fuzzy Macro found on this Mac.";
+            if (added.count) {
+                [self reloadSelecting:[self selected].folder ?: [added.firstObject folder]];
+                message = added.count == 1 ? @"Added the Fuzzy Macro found on this Mac."
+                                           : [NSString stringWithFormat:@"Added %lu Fuzzy Macros found on this Mac.", (unsigned long)added.count];
+                [self setStatus:message];
+            }
+            [self->_setup scanFinished:message];
         });
     });
+}
+
+- (void)showSetup:(id)sender {
+    _setup.hidden = NO;
+    [_setup refreshPermissions];
+    [self refresh];
+    [self findExisting];
+}
+
+- (void)finishSetup {
+    NSMutableDictionary *settings = [_launcher settings];
+    settings[@"setupDone"] = @YES;
+    [_launcher saveSettings:settings];
+    _setup.hidden = YES;
+    [self refresh];
+    [self pollLog];
 }
 
 - (void)addExisting:(id)sender {
@@ -577,8 +572,33 @@ typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMBu
 }
 
 - (void)play:(id)sender {
-    if (_task) return [self stop];
     FMInstance *instance = [self selected];
+    if (_task && [_runningFolder isEqualToString:instance.folder]) return [self stop];
+    // The macro won't start without its permissions, so Setup comes first.
+    if (!_setup.ready) return [self showSetup:nil];
+    if (_task) {
+        return [self closeRunningMacro:@"Close and Launch" reason:@"Only one Fuzzy Macro can run at a time."
+                                  then:^{ [self launch:instance]; }];
+    }
+    [self launch:instance];
+}
+
+// Asks to close the macro that's running, then runs then once it has.
+- (void)closeRunningMacro:(NSString *)button reason:(NSString *)reason then:(void (^)(void))then {
+    NSAlert *alert = FMAlert();
+    alert.messageText = [NSString stringWithFormat:@"Close “%@”?", [self instanceInFolder:_runningFolder].name ?: @"Fuzzy Macro"];
+    alert.informativeText = reason;
+    [alert addButtonWithTitle:button];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSAlertFirstButtonReturn) return;
+        if (!self->_task) return then();
+        self->_afterClose = then;
+        [self stop];
+    }];
+}
+
+- (void)launch:(FMInstance *)instance {
     __block NSString *python = nil, *addon = nil;
     [self work:^BOOL(FMProgress progress, NSError **error) {
         NSString *found = nil;
@@ -629,13 +649,16 @@ typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMBu
     }
     _task = task;
     _runningFolder = instance.folder;
-    [self setStatus:@"Fuzzy Macro is running."];
+    _opened = NO;
+    _notice = nil;
     [self reloadSelecting:instance.folder];
 }
 
 - (void)stop {
     NSTask *task = _task;
-    [self setStatus:@"Closing Fuzzy Macro…"];
+    if (_closing) return;
+    _closing = YES;
+    [self reloadSelecting:[self selected].folder];
     [task terminate];
     // The macro releases held keys before it exits. Force it after 10 seconds.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
@@ -647,9 +670,13 @@ typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMBu
     if (task != _task) return;
     _task = nil;
     _runningFolder = nil;
+    _opened = _closing = NO;
     BOOL clean = task.terminationStatus == 0 || task.terminationReason == NSTaskTerminationReasonUncaughtSignal;
-    [self setStatus:clean ? @"Fuzzy Macro closed." : @"Fuzzy Macro stopped with an error. Open Log shows what happened."];
+    _notice = clean ? nil : @"Stopped with an error. The log shows what happened.";
     [self reloadSelecting:[self selected].folder];
+    void (^then)(void) = _afterClose;
+    _afterClose = nil;
+    if (then) then();
 }
 
 - (BOOL)shouldQuit {
@@ -674,16 +701,29 @@ typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMBu
     }];
 }
 
+// Two repairs: the instance's own files, or the Python environment all instances share.
 - (void)repair:(id)sender {
     FMInstance *instance = [self selected];
-    if (_task) return [self alert:@"Close Fuzzy Macro first" info:@"Every copy of Fuzzy Macro uses the Python environment Repair replaces."];
-    NSAlert *confirm = FMAlert();
-    confirm.messageText = [NSString stringWithFormat:@"Repair “%@”?", instance.name];
-    confirm.informativeText = @"Repair installs this version's files again and replaces fuzzy-macro-env in your home folder, the Python "
-                              "environment every copy of Fuzzy Macro uses. The old one goes to the Trash. Your profiles and patterns are kept.";
-    [confirm addButtonWithTitle:@"Repair"];
-    [confirm addButtonWithTitle:@"Cancel"];
-    if ([confirm runModal] != NSAlertFirstButtonReturn) return;
+    NSAlert *alert = FMAlert();
+    alert.messageText = [NSString stringWithFormat:@"Repair “%@”", instance.name];
+    alert.informativeText = @"Repair Install puts this version's files back, the way an update does. Your profiles and patterns are kept.\n\n"
+                             "Repair Environment replaces fuzzy-macro-env in your home folder, the Python environment every copy of "
+                             "Fuzzy Macro uses. The old one goes to the Trash.";
+    [alert addButtonWithTitle:@"Repair Install"];
+    [alert addButtonWithTitle:@"Repair Environment"];
+    [alert addButtonWithTitle:@"Cancel"];
+    NSModalResponse response = [alert runModal];
+    if (response == NSAlertFirstButtonReturn) {
+        [self repairInstall:instance];
+    } else if (response == NSAlertSecondButtonReturn && _task) {
+        [self closeRunningMacro:@"Close and Repair" reason:@"Every copy of Fuzzy Macro uses the Python environment Repair Environment replaces."
+                           then:^{ [self repairEnvironment:instance]; }];
+    } else if (response == NSAlertSecondButtonReturn) {
+        [self repairEnvironment:instance];
+    }
+}
+
+- (void)repairInstall:(FMInstance *)instance {
     [self work:^BOOL(FMProgress progress, NSError **error) {
         NSString *version = instance.version;
         if (!version) {
@@ -691,19 +731,22 @@ typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMBu
                 NSLocalizedDescriptionKey: @"Can't tell which version this instance has. Use Change Version to install one."}];
             return NO;
         }
-        return [self->_launcher installRelease:version into:instance progress:progress error:error]
-            && [self->_launcher pythonFor:instance replaceEnvironment:YES addonPath:NULL progress:progress error:error];
+        return [self->_launcher installRelease:version into:instance progress:progress error:error];
     } done:^(BOOL ok) {
-        if (ok) [self setStatus:@"Repaired."];
+        if (ok) [self setStatus:@"Install repaired."];
+    }];
+}
+
+- (void)repairEnvironment:(FMInstance *)instance {
+    [self work:^BOOL(FMProgress progress, NSError **error) {
+        return [self->_launcher pythonFor:instance replaceEnvironment:YES addonPath:NULL progress:progress error:error] != nil;
+    } done:^(BOOL ok) {
+        if (ok) [self setStatus:@"Environment repaired."];
     }];
 }
 
 - (void)openFolder:(id)sender {
     [[NSWorkspace sharedWorkspace] openFile:[self selected].macroPath];
-}
-
-- (void)openLog:(id)sender {
-    [[NSWorkspace sharedWorkspace] openFile:[self selected].logPath];
 }
 
 - (void)rename:(id)sender {
@@ -735,6 +778,101 @@ typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMBu
     NSError *error = nil;
     if (![_launcher trashInstance:instance error:&error]) [self alert:@"Couldn't delete the instance" info:error.localizedDescription];
     [self reloadSelecting:nil];
+}
+
+#pragma mark - Log and window
+
+- (void)tick:(NSTimer *)timer {
+    [self pollLog];
+    [self probeWindow];
+    if (!_setup.hidden) [_setup refreshPermissions];
+}
+
+// The macro has its window open once a browser connects to it. Until then it's still launching.
+- (void)probeWindow {
+    if (!_task || _opened || _closing || _probing) return;
+    NSTask *task = _task;
+    _probing = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        BOOL open = [self->_launcher macroWindowOpen:task.processIdentifier];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_probing = NO;
+            if (!open || task != self->_task || self->_closing) return;
+            self->_opened = YES;
+            [self reloadSelecting:[self selected].folder];
+        });
+    });
+}
+
+// The log's text from offset on, without a character cut off at either end. Moves the offset past what it returns.
+- (NSString *)readLogFrom:(unsigned long long)offset path:(NSString *)path {
+    NSFileHandle *file = [NSFileHandle fileHandleForReadingAtPath:path];
+    [file seekToFileOffset:offset];
+    NSData *data = [file readDataToEndOfFile];
+    [file closeFile];
+    const uint8_t *bytes = data.bytes;
+    NSUInteger start = 0, end = data.length;
+    // A read that starts mid-file may start inside a character, and one that ends may end inside one.
+    while (start < end && start < 3 && (bytes[start] & 0xC0) == 0x80) start++;
+    for (NSUInteger i = end; i > start && i + 4 > end; i--) {
+        uint8_t byte = bytes[i - 1];
+        if ((byte & 0xC0) == 0x80) continue;
+        NSUInteger length = byte >= 0xF0 ? 4 : byte >= 0xE0 ? 3 : byte >= 0xC0 ? 2 : 1;
+        if (end - (i - 1) < length) end = i - 1;
+        break;
+    }
+    _logOffset = offset + end;
+    return [[NSString alloc] initWithBytes:bytes + start length:end - start encoding:NSUTF8StringEncoding] ?: @"";
+}
+
+// Shows what the macro has written to the selected instance's log: all of the end of it when the log is
+// new or was started over, and then only what's added.
+- (void)pollLog {
+    FMInstance *instance = [self selected];
+    if (!instance || !_launcher.platform) return;
+    NSString *path = instance.logPath;
+    unsigned long long size = [[[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil] fileSize];
+    BOOL fresh = ![instance.folder isEqualToString:_logFolder] || size < _logOffset;
+    if (!fresh && size == _logOffset) return;
+
+    NSTextStorage *storage = _logView.textStorage;
+    NSScrollView *scroll = _logView.enclosingScrollView;
+    [self fitLog];
+    BOOL atEnd = fresh || NSMaxY(scroll.documentVisibleRect) >= NSMaxY(_logView.bounds) - 20;
+    NSString *text = @"";
+    if (size) {
+        // Only the last 200 KB of a long log; the log is for what just happened.
+        text = [self readLogFrom:fresh ? (size > 200000 ? size - 200000 : 0) : _logOffset path:path];
+    } else {
+        _logOffset = 0;
+    }
+    _logFolder = instance.folder;
+    NSColor *color = FMText;
+    if (!text.length && fresh) {
+        text = @"Nothing logged yet.";
+        color = FMDim;
+        _logEmpty = YES;
+    } else if (_logEmpty && text.length) {
+        fresh = YES;
+        _logEmpty = NO;
+    }
+    NSAttributedString *added = [[NSAttributedString alloc] initWithString:text attributes:@{
+        NSFontAttributeName: [NSFont userFixedPitchFontOfSize:11.5], NSForegroundColorAttributeName: color}];
+    if (fresh) [storage setAttributedString:added];
+    else [storage appendAttributedString:added];
+    // Keep the view light: drop the oldest quarter once the log grows past 400K characters.
+    if (storage.length > 400000) [storage deleteCharactersInRange:NSMakeRange(0, 100000)];
+    if (atEnd) {
+        [self fitLog];
+        [_logView scrollRangeToVisible:NSMakeRange(storage.length, 0)];
+    }
+}
+
+// The text view only grows to its text some time after the text changes, which would leave a scroll
+// to the end short of it. Doing it now keeps the end where it is.
+- (void)fitLog {
+    [_logView.layoutManager ensureLayoutForTextContainer:_logView.textContainer];
+    [_logView sizeToFit];
 }
 
 #pragma mark - Instance list
@@ -770,7 +908,7 @@ typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMBu
     FMInstance *instance = _instances[row];
     cell.textField.stringValue = instance.name;
     NSString *version = instance.version ?: @"Files missing";
-    if (_task && [_runningFolder isEqualToString:instance.folder]) version = [version stringByAppendingString:@" · Running"];
+    if (_task && [_runningFolder isEqualToString:instance.folder]) version = [version stringByAppendingFormat:@" · %@", [self runWord]];
     [[cell viewWithTag:1] setStringValue:version];
     return cell;
 }
@@ -783,10 +921,11 @@ typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMBu
         [_launcher saveSettings:settings];
     }
     [self refresh];
+    [self pollLog];
 }
 
 - (BOOL)selectionShouldChangeInTableView:(NSTableView *)tableView {
-    return !_busy;
+    return !_busy && _setup.hidden;
 }
 
 @end
