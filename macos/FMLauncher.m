@@ -1,0 +1,647 @@
+#import "FMLauncher.h"
+#import <CommonCrypto/CommonDigest.h>
+#include <sys/sysctl.h>
+
+static NSString *const MacroRepo = @"https://github.com/Fuzzy-Team/Fuzzy-Macro";
+static NSString *const ReleasesAPI = @"https://api.github.com/repos/Fuzzy-Team/Fuzzy-Macro/releases?per_page=100";
+static NSString *const ManifestURL = @"https://raw.githubusercontent.com/Fuzzy-Team/Fuzzy-Macro-Launcher/main/runtimes.json";
+
+static NSError *FMError(NSString *message) {
+    return [NSError errorWithDomain:@"FuzzyMacroLauncher" code:1 userInfo:@{NSLocalizedDescriptionKey: message}];
+}
+
+#pragma mark - Versions
+
+// Versions look like 1.4.1 or 1.4.1b. A letter marks a beta of that version, so 1.4.1b < 1.4.1,
+// the same order the macro's own updater uses.
+static BOOL FMParseVersion(NSString *v, NSInteger parts[3], NSString **letter) {
+    static NSRegularExpression *re;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        re = [NSRegularExpression regularExpressionWithPattern:@"^(\\d+)\\.(\\d+)\\.(\\d+)([A-Za-z]?)$" options:0 error:nil];
+    });
+    NSTextCheckingResult *m = v ? [re firstMatchInString:v options:0 range:NSMakeRange(0, v.length)] : nil;
+    if (!m) return NO;
+    for (int i = 0; i < 3; i++) parts[i] = [[v substringWithRange:[m rangeAtIndex:i + 1]] integerValue];
+    *letter = [v substringWithRange:[m rangeAtIndex:4]];
+    return YES;
+}
+
+NSComparisonResult FMCompareVersions(NSString *a, NSString *b) {
+    NSInteger pa[3], pb[3];
+    NSString *la, *lb;
+    if (!FMParseVersion(a, pa, &la) || !FMParseVersion(b, pb, &lb)) return [a compare:b];
+    for (int i = 0; i < 3; i++) {
+        if (pa[i] != pb[i]) return pa[i] < pb[i] ? NSOrderedAscending : NSOrderedDescending;
+    }
+    if ([la isEqualToString:lb]) return NSOrderedSame;
+    if (!la.length) return NSOrderedDescending;
+    if (!lb.length) return NSOrderedAscending;
+    return [la compare:lb];
+}
+
+#pragma mark - Network
+
+static NSMutableURLRequest *FMRequest(NSURL *url) {
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                       timeoutInterval:30];
+    [request setValue:@"Fuzzy-Macro-Launcher" forHTTPHeaderField:@"User-Agent"];
+    return request;
+}
+
+static NSData *FMGet(NSString *url, NSError **error) {
+    __block NSData *result = nil;
+    __block NSError *failure = nil;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    [[[NSURLSession sharedSession] dataTaskWithRequest:FMRequest([NSURL URLWithString:url])
+                                     completionHandler:^(NSData *data, NSURLResponse *response, NSError *e) {
+        NSInteger status = [(NSHTTPURLResponse *)response statusCode];
+        if (e) failure = e;
+        else if (status != 200) failure = FMError([NSString stringWithFormat:@"The server answered with error %ld.", (long)status]);
+        else result = data;
+        dispatch_semaphore_signal(done);
+    }] resume];
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    if (failure && error) *error = failure;
+    return result;
+}
+
+@interface FMDownload : NSObject <NSURLSessionDownloadDelegate>
+@property (copy) NSString *destination;
+@property (copy) NSString *message;
+@property (copy) FMProgress progress;
+@property (strong) NSError *error;
+@property (strong) dispatch_semaphore_t done;
+@end
+
+@implementation FMDownload
+- (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)task didWriteData:(int64_t)written
+ totalBytesWritten:(int64_t)total totalBytesExpectedToWrite:(int64_t)expected {
+    self.progress(expected > 0 ? (double)total / expected : -1, self.message);
+}
+
+- (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)task didFinishDownloadingToURL:(NSURL *)location {
+    NSInteger status = [(NSHTTPURLResponse *)task.response statusCode];
+    if (status != 200) {
+        self.error = FMError([NSString stringWithFormat:@"The download failed with error %ld.", (long)status]);
+        return;
+    }
+    NSError *error = nil;
+    [[NSFileManager defaultManager] removeItemAtPath:self.destination error:nil];
+    if (![[NSFileManager defaultManager] moveItemAtURL:location toURL:[NSURL fileURLWithPath:self.destination] error:&error]) {
+        self.error = error;
+    }
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    if (error && !self.error) self.error = error;
+    dispatch_semaphore_signal(self.done);
+}
+@end
+
+static BOOL FMDownloadFile(NSString *url, NSString *destination, NSString *message, FMProgress progress, NSError **error) {
+    FMDownload *download = [FMDownload new];
+    download.destination = destination;
+    download.message = message;
+    download.progress = progress;
+    download.done = dispatch_semaphore_create(0);
+    progress(-1, message);
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:[NSURLSessionConfiguration defaultSessionConfiguration]
+                                                          delegate:download delegateQueue:nil];
+    [[session downloadTaskWithRequest:FMRequest([NSURL URLWithString:url])] resume];
+    dispatch_semaphore_wait(download.done, DISPATCH_TIME_FOREVER);
+    [session finishTasksAndInvalidate];
+    if (download.error && error) *error = download.error;
+    return download.error == nil;
+}
+
+#pragma mark - Files
+
+static BOOL FMRun(NSString *tool, NSArray *arguments, NSError **error) {
+    NSTask *task = [NSTask new];
+    task.launchPath = tool;
+    task.arguments = arguments;
+    @try {
+        [task launch];
+    } @catch (NSException *exception) {
+        if (error) *error = FMError(exception.reason);
+        return NO;
+    }
+    [task waitUntilExit];
+    if (task.terminationStatus != 0) {
+        if (error) *error = FMError([NSString stringWithFormat:@"%@ failed with code %d.", tool.lastPathComponent, task.terminationStatus]);
+        return NO;
+    }
+    return YES;
+}
+
+// The tool's output, or nil when it fails.
+static NSString *FMOutput(NSString *tool, NSArray *arguments) {
+    NSTask *task = [NSTask new];
+    task.launchPath = tool;
+    task.arguments = arguments;
+    NSPipe *pipe = [NSPipe pipe];
+    task.standardOutput = pipe;
+    task.standardError = [NSFileHandle fileHandleWithNullDevice];
+    @try {
+        [task launch];
+    } @catch (NSException *exception) {
+        return nil;
+    }
+    NSData *data = [pipe.fileHandleForReading readDataToEndOfFile];
+    [task waitUntilExit];
+    return task.terminationStatus == 0 ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+}
+
+static NSString *FMSHA256(NSString *path) {
+    NSFileHandle *file = [NSFileHandle fileHandleForReadingAtPath:path];
+    if (!file) return nil;
+    CC_SHA256_CTX context;
+    CC_SHA256_Init(&context);
+    while (YES) {
+        @autoreleasepool {
+            NSData *chunk = [file readDataOfLength:1 << 20];
+            if (!chunk.length) break;
+            CC_SHA256_Update(&context, chunk.bytes, (CC_LONG)chunk.length);
+        }
+    }
+    [file closeFile];
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(digest, &context);
+    NSMutableString *hex = [NSMutableString string];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", digest[i]];
+    return hex;
+}
+
+// Regular files and links under root, as relative paths.
+static NSArray<NSString *> *FMListFiles(NSString *root) {
+    NSMutableArray *files = [NSMutableArray array];
+    NSDirectoryEnumerator *walk = [[NSFileManager defaultManager] enumeratorAtPath:root];
+    for (NSString *relative in walk) {
+        NSString *type = walk.fileAttributes[NSFileType];
+        if ([type isEqualToString:NSFileTypeRegular] || [type isEqualToString:NSFileTypeSymbolicLink]) [files addObject:relative];
+    }
+    return files;
+}
+
+static id FMReadJSON(NSString *path) {
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    return data ? [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers error:nil] : nil;
+}
+
+static void FMWriteJSON(id object, NSString *path) {
+    [[NSJSONSerialization dataWithJSONObject:object options:NSJSONWritingPrettyPrinted error:nil] writeToFile:path atomically:YES];
+}
+
+// The user's own files. Installs only add them when missing; the macro copies its default
+// patterns into settings/patterns itself. Versions before 1.3.3 keep timings and reports in src/data/user.
+static BOOL FMIsUserData(NSString *relative) {
+    return [relative hasPrefix:@"settings/profiles/"] || [relative hasPrefix:@"settings/patterns/"] || [relative hasPrefix:@"src/data/user/"];
+}
+
+#pragma mark - Instances
+
+@implementation FMInstance {
+    NSString *_root;
+}
+
+- (instancetype)initWithRoot:(NSString *)root folder:(NSString *)folder {
+    if ((self = [super init])) {
+        _root = root;
+        _folder = [folder copy];
+        NSDictionary *info = FMReadJSON([self.path stringByAppendingPathComponent:@"instance.json"]);
+        _name = [info[@"name"] isKindOfClass:[NSString class]] ? info[@"name"] : folder;
+        _externalPath = [info[@"macro"] isKindOfClass:[NSString class]] ? info[@"macro"] : nil;
+    }
+    return self;
+}
+
+- (NSString *)path { return [_root stringByAppendingPathComponent:self.folder]; }
+- (NSString *)macroPath { return self.externalPath ?: [self.path stringByAppendingPathComponent:@"macro"]; }
+- (NSString *)logPath { return [self.path stringByAppendingPathComponent:@"latest.log"]; }
+
+- (NSString *)version {
+    NSString *file = [self.macroPath stringByAppendingPathComponent:@"src/webapp/version.txt"];
+    NSString *text = [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil];
+    text = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return text.length ? text : nil;
+}
+
+- (void)save {
+    NSMutableDictionary *info = [@{@"name": self.name} mutableCopy];
+    if (self.externalPath) info[@"macro"] = self.externalPath;
+    FMWriteJSON(info, [self.path stringByAppendingPathComponent:@"instance.json"]);
+}
+@end
+
+@implementation FMRelease
+@end
+
+#pragma mark - Launcher
+
+@implementation FMLauncher
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+        _root = [support stringByAppendingPathComponent:@"Fuzzy Macro Launcher"];
+        for (NSString *folder in @[@"instances", @"addons", @"downloads"]) {
+            [[NSFileManager defaultManager] createDirectoryAtPath:[_root stringByAppendingPathComponent:folder]
+                                      withIntermediateDirectories:YES attributes:nil error:nil];
+        }
+        [self detectPlatform];
+    }
+    return self;
+}
+
+// Matches the Macs install_dependencies.command supports. Apple Silicon is checked directly so a
+// copy running under Rosetta still gets the Apple Silicon runtime.
+- (void)detectPlatform {
+    NSOperatingSystemVersion os = [NSProcessInfo processInfo].operatingSystemVersion;
+    int arm64 = 0;
+    size_t size = sizeof(arm64);
+    sysctlbyname("hw.optional.arm64", &arm64, &size, NULL, 0);
+    if (arm64) {
+        if (os.majorVersion >= 13) _platform = @"macos-arm64";
+        else _unsupportedReason = @"Fuzzy Macro needs macOS Ventura (13) or later on Apple Silicon Macs.";
+    } else if (os.majorVersion >= 12) {
+        _platform = @"macos-x86_64";
+    } else if (os.majorVersion >= 11 || os.minorVersion >= 15) {
+        _platform = @"macos-x86_64-10.15";
+    } else {
+        _platform = @"macos-x86_64-10.12";
+    }
+}
+
+- (NSString *)instancesPath { return [self.root stringByAppendingPathComponent:@"instances"]; }
+- (NSString *)environmentPath { return [NSHomeDirectory() stringByAppendingPathComponent:@"fuzzy-macro-env"]; }
+
+- (NSArray<FMInstance *> *)instances {
+    NSMutableArray *instances = [NSMutableArray array];
+    for (NSString *folder in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:self.instancesPath error:nil]) {
+        BOOL directory = NO;
+        NSString *path = [self.instancesPath stringByAppendingPathComponent:folder];
+        if (![folder hasPrefix:@"."] && [[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&directory] && directory) {
+            [instances addObject:[[FMInstance alloc] initWithRoot:self.instancesPath folder:folder]];
+        }
+    }
+    [instances sortUsingComparator:^NSComparisonResult(FMInstance *a, FMInstance *b) {
+        return [a.name localizedStandardCompare:b.name];
+    }];
+    return instances;
+}
+
+- (FMInstance *)createInstanceNamed:(NSString *)name error:(NSError **)error {
+    return [self instanceNamed:name externalPath:nil error:error];
+}
+
+// A new instance folder. With externalPath it only holds the launcher's notes (name, log); the
+// macro stays where the user keeps it.
+- (FMInstance *)instanceNamed:(NSString *)name externalPath:(NSString *)externalPath error:(NSError **)error {
+    NSString *base = [[[name componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/:"]]
+                       componentsJoinedByString:@"-"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    while ([base hasPrefix:@"."]) base = [base substringFromIndex:1];
+    if (!base.length) base = @"Fuzzy Macro";
+    NSString *folder = base;
+    for (int n = 2; [[NSFileManager defaultManager] fileExistsAtPath:[self.instancesPath stringByAppendingPathComponent:folder]]; n++) {
+        folder = [NSString stringWithFormat:@"%@ %d", base, n];
+    }
+    FMInstance *instance = [[FMInstance alloc] initWithRoot:self.instancesPath folder:folder];
+    instance.name = name;
+    instance.externalPath = externalPath;
+    if (![[NSFileManager defaultManager] createDirectoryAtPath:externalPath ? instance.path : instance.macroPath
+                                   withIntermediateDirectories:YES attributes:nil error:error]) {
+        return nil;
+    }
+    [instance save];
+    return instance;
+}
+
+#pragma mark Existing installations
+
+// A Fuzzy Macro folder has the files the launcher runs and reads the version from.
+static BOOL FMIsMacro(NSString *path) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    return [fm fileExistsAtPath:[path stringByAppendingPathComponent:@"src/webapp/version.txt"]]
+        && [fm fileExistsAtPath:[path stringByAppendingPathComponent:@"src/main.py"]];
+}
+
+// Looks for Fuzzy Macro folders under root, depth folders down. A match isn't searched further.
+static void FMSearch(NSString *root, int depth, NSMutableArray *found) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (FMIsMacro(root)) return [found addObject:root];
+    if (depth == 0) return;
+    for (NSString *name in [fm contentsOfDirectoryAtPath:root error:nil]) {
+        if ([name hasPrefix:@"."] || [name isEqualToString:@"Library"] || [name.pathExtension isEqualToString:@"app"]) continue;
+        NSString *path = [root stringByAppendingPathComponent:name];
+        // Links are skipped so a loop can't trap the search.
+        NSDictionary *attributes = [fm attributesOfItemAtPath:path error:nil];
+        if ([attributes[NSFileType] isEqualToString:NSFileTypeDirectory]) FMSearch(path, depth - 1, found);
+    }
+}
+
+- (NSArray<NSString *> *)findInstallations {
+    NSString *home = NSHomeDirectory();
+    NSMutableArray *found = [NSMutableArray array];
+    // Downloads, the Desktop and Documents hold the unzipped folder, sometimes inside another folder.
+    for (NSString *folder in @[@"Desktop", @"Documents", @"Downloads"]) FMSearch([home stringByAppendingPathComponent:folder], 3, found);
+    FMSearch(home, 1, found);
+    FMSearch(@"/Applications", 1, found);
+
+    NSMutableSet *known = [NSMutableSet setWithArray:[self settings][@"seen"] ?: @[]];
+    for (FMInstance *instance in [self instances]) {
+        if (instance.externalPath) [known addObject:instance.externalPath];
+    }
+    NSMutableArray *result = [NSMutableArray array];
+    for (NSString *path in found) {
+        NSString *real = path.stringByResolvingSymlinksInPath;
+        if (![known containsObject:real] && ![result containsObject:real]) [result addObject:real];
+    }
+    return result;
+}
+
+- (NSArray<FMInstance *> *)adoptInstallations:(NSArray<NSString *> *)paths {
+    NSMutableDictionary *settings = [self settings];
+    NSMutableArray *seen = [settings[@"seen"] mutableCopy] ?: [NSMutableArray array];
+    NSMutableArray *adopted = [NSMutableArray array];
+    for (NSString *path in paths) {
+        FMInstance *instance = [self instanceNamed:path.lastPathComponent externalPath:path error:nil];
+        if (!instance) continue;
+        [adopted addObject:instance];
+        [seen addObject:path];
+    }
+    settings[@"seen"] = seen;
+    [self saveSettings:settings];
+    return adopted;
+}
+
+- (FMInstance *)addInstallationAt:(NSString *)path error:(NSError **)error {
+    NSString *real = path.stringByResolvingSymlinksInPath;
+    if (!FMIsMacro(real)) {
+        if (error) *error = FMError(@"That folder doesn't have Fuzzy Macro in it. Pick the folder that holds run_macro.command.");
+        return nil;
+    }
+    for (FMInstance *instance in [self instances]) {
+        if ([instance.externalPath isEqualToString:real]) return instance;
+    }
+    FMInstance *instance = [self instanceNamed:real.lastPathComponent externalPath:real error:error];
+    // Removing it later must not bring it back through the automatic search.
+    if (instance) {
+        NSMutableDictionary *settings = [self settings];
+        NSArray *seen = settings[@"seen"] ?: @[];
+        settings[@"seen"] = [seen arrayByAddingObject:real];
+        [self saveSettings:settings];
+    }
+    return instance;
+}
+
+- (BOOL)renameInstance:(FMInstance *)instance to:(NSString *)name error:(NSError **)error {
+    instance.name = name;
+    [instance save];
+    return YES;
+}
+
+- (BOOL)trashInstance:(FMInstance *)instance error:(NSError **)error {
+    return [[NSFileManager defaultManager] trashItemAtURL:[NSURL fileURLWithPath:instance.path] resultingItemURL:nil error:error];
+}
+
+- (NSMutableDictionary *)settings {
+    NSMutableDictionary *settings = FMReadJSON([self.root stringByAppendingPathComponent:@"launcher.json"]);
+    return [settings isKindOfClass:[NSMutableDictionary class]] ? settings : [NSMutableDictionary dictionary];
+}
+
+- (void)saveSettings:(NSDictionary *)settings {
+    FMWriteJSON(settings, [self.root stringByAppendingPathComponent:@"launcher.json"]);
+}
+
+#pragma mark Manifest
+
+// The newest runtimes.json, or the last one fetched when offline. FUZZY_LAUNCHER_MANIFEST points
+// at another URL or file, for testing runtimes before they're published.
+- (NSDictionary *)manifest:(NSError **)error {
+    NSString *cache = [self.root stringByAppendingPathComponent:@"runtimes.json"];
+    NSString *source = [NSProcessInfo processInfo].environment[@"FUZZY_LAUNCHER_MANIFEST"] ?: ManifestURL;
+    NSData *data = [source hasPrefix:@"http"] ? FMGet(source, nil) : [NSData dataWithContentsOfFile:source];
+    NSDictionary *manifest = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if ([manifest isKindOfClass:[NSDictionary class]] && [manifest[@"platforms"] isKindOfClass:[NSDictionary class]]) {
+        [data writeToFile:cache atomically:YES];
+        return manifest;
+    }
+    manifest = FMReadJSON(cache);
+    if (!manifest && error) *error = FMError(@"Couldn't reach GitHub. Check your internet connection.");
+    return manifest;
+}
+
+// This Mac's runtimes.json entry, when it can run the version.
+- (NSDictionary *)platformForVersion:(NSString *)version manifest:(NSDictionary *)manifest {
+    NSDictionary *entry = self.platform ? manifest[@"platforms"][self.platform] : nil;
+    if (![entry isKindOfClass:[NSDictionary class]] || !version) return nil;
+    return FMCompareVersions(entry[@"from"], version) != NSOrderedDescending ? entry : nil;
+}
+
+#pragma mark Releases
+
+- (NSArray<FMRelease *> *)releases:(NSError **)error {
+    NSDictionary *manifest = [self manifest:error];
+    if (!manifest) return nil;
+    NSData *data = FMGet(ReleasesAPI, error);
+    NSArray *list = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (![list isKindOfClass:[NSArray class]]) {
+        if (data && error) *error = FMError(@"GitHub sent a list of versions the launcher couldn't read.");
+        return nil;
+    }
+    NSMutableArray *releases = [NSMutableArray array];
+    for (NSDictionary *item in list) {
+        NSString *tag = item[@"tag_name"];
+        NSInteger parts[3];
+        NSString *letter;
+        // Other releases, like the one holding images, aren't versions.
+        if (![tag isKindOfClass:[NSString class]] || !FMParseVersion(tag, parts, &letter)) continue;
+        if (![self platformForVersion:tag manifest:manifest]) continue;
+        FMRelease *release = [FMRelease new];
+        release.tag = tag;
+        release.beta = [item[@"prerelease"] boolValue];
+        [releases addObject:release];
+    }
+    [releases sortUsingComparator:^NSComparisonResult(FMRelease *a, FMRelease *b) {
+        return FMCompareVersions(b.tag, a.tag);
+    }];
+    return releases;
+}
+
+// Puts a release's files into the instance. Files the previous install shipped and this one
+// doesn't are removed; the user's profiles and patterns are kept.
+- (BOOL)installRelease:(NSString *)tag into:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *downloads = [self.root stringByAppendingPathComponent:@"downloads"];
+    NSString *zip = [downloads stringByAppendingPathComponent:[tag stringByAppendingString:@".zip"]];
+    NSString *url = [NSString stringWithFormat:@"%@/archive/refs/tags/%@.zip", MacroRepo, tag];
+    if (!FMDownloadFile(url, zip, [NSString stringWithFormat:@"Downloading Fuzzy Macro %@", tag], progress, error)) return NO;
+
+    progress(-1, @"Installing files");
+    NSString *unpacked = [downloads stringByAppendingPathComponent:[NSUUID UUID].UUIDString];
+    BOOL ok = FMRun(@"/usr/bin/ditto", @[@"-x", @"-k", zip, unpacked], error);
+    [fm removeItemAtPath:zip error:nil];
+    NSArray *top = ok ? [fm contentsOfDirectoryAtPath:unpacked error:nil] : nil;
+    if (ok && top.count != 1) {
+        ok = NO;
+        if (error) *error = FMError(@"The download didn't contain Fuzzy Macro.");
+    }
+    if (ok) ok = [self copyRelease:[unpacked stringByAppendingPathComponent:top.firstObject] into:instance error:error];
+    [fm removeItemAtPath:unpacked error:nil];
+    return ok;
+}
+
+- (BOOL)copyRelease:(NSString *)source into:(FMInstance *)instance error:(NSError **)error {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *macro = instance.macroPath;
+    NSString *shippedPath = [instance.path stringByAppendingPathComponent:@"shipped.txt"];
+    NSArray *files = FMListFiles(source);
+    NSString *shipped = [NSString stringWithContentsOfFile:shippedPath encoding:NSUTF8StringEncoding error:nil];
+
+    NSMutableSet *removed = [NSMutableSet setWithArray:[shipped componentsSeparatedByString:@"\n"] ?: @[]];
+    [removed minusSet:[NSSet setWithArray:files]];
+    for (NSString *relative in removed) {
+        if (!relative.length || FMIsUserData(relative) || [relative containsString:@".."]) continue;
+        [fm removeItemAtPath:[macro stringByAppendingPathComponent:relative] error:nil];
+        // Remove folders the deleted file leaves empty.
+        for (NSString *dir = relative.stringByDeletingLastPathComponent; dir.length; dir = dir.stringByDeletingLastPathComponent) {
+            NSString *path = [macro stringByAppendingPathComponent:dir];
+            if ([fm contentsOfDirectoryAtPath:path error:nil].count) break;
+            [fm removeItemAtPath:path error:nil];
+        }
+    }
+
+    for (NSString *relative in files) {
+        NSString *target = [macro stringByAppendingPathComponent:relative];
+        BOOL exists = [fm fileExistsAtPath:target] || [fm attributesOfItemAtPath:target error:nil];
+        if (exists && FMIsUserData(relative)) continue;
+        if (![fm createDirectoryAtPath:target.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:error]) {
+            return NO;
+        }
+        if (exists) [fm removeItemAtPath:target error:nil];
+        if (![fm copyItemAtPath:[source stringByAppendingPathComponent:relative] toPath:target error:error]) return NO;
+    }
+
+    // The macro's updater always replaces these two shipped patterns, since they must match the
+    // macro's own AI code.
+    NSString *patterns = [macro stringByAppendingPathComponent:@"settings/patterns"];
+    for (NSString *name in @[@"blooms_ai.py", @"fuzzy_ai_gather.py"]) {
+        NSString *shippedPattern = [source stringByAppendingPathComponent:[@"settings/defaults/patterns" stringByAppendingPathComponent:name]];
+        NSString *target = [patterns stringByAppendingPathComponent:name];
+        if ([fm fileExistsAtPath:patterns] && [fm fileExistsAtPath:shippedPattern]) {
+            [fm removeItemAtPath:target error:nil];
+            [fm copyItemAtPath:shippedPattern toPath:target error:nil];
+        }
+    }
+    return [[files componentsJoinedByString:@"\n"] writeToFile:shippedPath atomically:YES encoding:NSUTF8StringEncoding error:error];
+}
+
+#pragma mark Python
+
+- (NSString *)pythonFor:(FMInstance *)instance replaceEnvironment:(BOOL)replace addonPath:(NSString **)addonPath
+               progress:(FMProgress)progress error:(NSError **)error {
+    NSString *version = instance.version;
+    if (!version) {
+        if (error) *error = FMError(@"This instance's files are missing. Use Change Version to install them again.");
+        return nil;
+    }
+    NSDictionary *manifest = [self manifest:error];
+    if (!manifest) return nil;
+    NSDictionary *platform = [self platformForVersion:version manifest:manifest];
+    if (!platform) {
+        if (error) *error = FMError([NSString stringWithFormat:@"Fuzzy Macro %@ can't run on this Mac. Use Change Version to pick another version.", version]);
+        return nil;
+    }
+    NSString *notReady = [NSString stringWithFormat:@"Fuzzy Macro %@ isn't ready to download yet. Try again later.", version];
+    NSString *broken = @"The Python environment in your home folder (fuzzy-macro-env) doesn't work. Repair replaces it.";
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *env = self.environmentPath;
+    NSString *python = [env stringByAppendingPathComponent:@"bin/python"];
+    // attributesOfItemAtPath also finds a link whose target is gone.
+    BOOL exists = [fm attributesOfItemAtPath:env error:nil] != nil;
+    if (replace && exists) {
+        if (![fm trashItemAtURL:[NSURL fileURLWithPath:env] resultingItemURL:nil error:error]) return nil;
+        exists = NO;
+    }
+    if (!exists) {
+        NSDictionary *runtime = platform[@"runtime"];
+        if (!runtime[@"url"]) {
+            if (error) *error = FMError(notReady);
+            return nil;
+        }
+        if (![self fetch:runtime into:env message:@"Downloading Python and libraries" progress:progress error:error]) return nil;
+        // Makes it a venv, so Python leaves out packages installed for the user's own Python.
+        NSString *config = [NSString stringWithFormat:@"home = %@\ninclude-system-site-packages = false\n",
+                            [env stringByAppendingPathComponent:@"bin"]];
+        if (![config writeToFile:[env stringByAppendingPathComponent:@"pyvenv.cfg"] atomically:YES
+                        encoding:NSUTF8StringEncoding error:error]) return nil;
+    } else if (![fm isExecutableFileAtPath:python]) {
+        if (error) *error = FMError(broken);
+        return nil;
+    }
+
+    // Older versions need extra libraries on PYTHONPATH. An environment set up for such a version can have
+    // them already, which the module check finds.
+    NSMutableArray *folders = [NSMutableArray array];
+    for (NSDictionary *addon in platform[@"addons"]) {
+        if (FMCompareVersions(version, addon[@"through"]) == NSOrderedDescending) continue;
+        if (addon[@"from"] && FMCompareVersions(version, addon[@"from"]) == NSOrderedAscending) continue;
+        NSString *check = [NSString stringWithFormat:@"import importlib.util, sys; print('%%d.%%d' %% sys.version_info[:2], "
+                           "importlib.util.find_spec('%@') is not None)", addon[@"module"] ?: @"easyocr"];
+        NSString *found = FMOutput(python, @[@"-s", @"-c", check]);
+        NSArray *parts = [[found stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+                          componentsSeparatedByString:@" "];
+        if (parts.count != 2) {
+            if (error) *error = FMError(broken);
+            return nil;
+        }
+        if ([parts[1] isEqualToString:@"True"]) continue;
+        if (!addon[@"url"]) {
+            if (error) *error = FMError(notReady);
+            return nil;
+        }
+        if (![parts[0] isEqualToString:addon[@"python"]]) {
+            if (error) *error = FMError([NSString stringWithFormat:@"Fuzzy Macro %@ needs Python %@, and fuzzy-macro-env in your home "
+                                         "folder has Python %@. Repair replaces it.", version, addon[@"python"], parts[0]]);
+            return nil;
+        }
+        NSString *folder = [[self.root stringByAppendingPathComponent:@"addons"] stringByAppendingPathComponent:addon[@"id"]];
+        if (replace) [fm removeItemAtPath:folder error:nil];
+        if (![fm fileExistsAtPath:folder]
+            && ![self fetch:addon into:folder message:@"Downloading libraries for older versions" progress:progress error:error]) {
+            return nil;
+        }
+        [folders addObject:folder];
+    }
+    if (addonPath && folders.count) *addonPath = [folders componentsJoinedByString:@":"];
+    return python;
+}
+
+// Downloads an archive listed in runtimes.json, checks it and unpacks it as folder.
+- (BOOL)fetch:(NSDictionary *)entry into:(NSString *)folder message:(NSString *)message progress:(FMProgress)progress error:(NSError **)error {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *archive = [[self.root stringByAppendingPathComponent:@"downloads"] stringByAppendingPathComponent:[entry[@"url"] lastPathComponent]];
+    if (!FMDownloadFile(entry[@"url"], archive, message, progress, error)) return NO;
+    progress(-1, @"Checking the download");
+    unsigned long long size = [[fm attributesOfItemAtPath:archive error:nil] fileSize];
+    if (size != [entry[@"size"] unsignedLongLongValue] || ![FMSHA256(archive) isEqualToString:entry[@"sha256"]]) {
+        [fm removeItemAtPath:archive error:nil];
+        if (error) *error = FMError(@"The download was damaged. Try again.");
+        return NO;
+    }
+
+    // Unpack beside the final folder, so a stopped unpack never looks installed.
+    progress(-1, @"Unpacking");
+    NSString *partial = [folder stringByAppendingString:@".partial"];
+    [fm removeItemAtPath:partial error:nil];
+    [fm createDirectoryAtPath:partial withIntermediateDirectories:YES attributes:nil error:nil];
+    BOOL ok = FMRun(@"/usr/bin/tar", @[@"-xzf", archive, @"-C", partial], error)
+        && [fm moveItemAtPath:partial toPath:folder error:error];
+    [fm removeItemAtPath:archive error:nil];
+    if (!ok) [fm removeItemAtPath:partial error:nil];
+    return ok;
+}
+
+@end

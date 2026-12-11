@@ -1,0 +1,74 @@
+#import <Cocoa/Cocoa.h>
+#import "FMWindowController.h"
+
+@interface FMAppDelegate : NSObject <NSApplicationDelegate>
+@property (strong) FMWindowController *controller;
+@end
+
+@implementation FMAppDelegate
+
+static NSMenuItem *FMMenu(NSString *title, NSArray<NSMenuItem *> *items) {
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
+    item.submenu = [[NSMenu alloc] initWithTitle:title];
+    for (NSMenuItem *child in items) [item.submenu addItem:child];
+    return item;
+}
+
+static NSMenuItem *FMItem(NSString *title, SEL action, NSString *key) {
+    return [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:key];
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    NSString *name = @"Fuzzy Macro Launcher";
+    NSMenu *menu = [NSMenu new];
+    [menu addItem:FMMenu(name, @[
+        FMItem([@"About " stringByAppendingString:name], @selector(orderFrontStandardAboutPanel:), @""),
+        [NSMenuItem separatorItem],
+        FMItem([@"Hide " stringByAppendingString:name], @selector(hide:), @"h"),
+        [NSMenuItem separatorItem],
+        FMItem([@"Quit " stringByAppendingString:name], @selector(terminate:), @"q"),
+    ])];
+    // Text fields only get copy and paste through these menu items.
+    [menu addItem:FMMenu(@"Edit", @[
+        FMItem(@"Undo", @selector(undo:), @"z"),
+        FMItem(@"Redo", @selector(redo:), @"Z"),
+        [NSMenuItem separatorItem],
+        FMItem(@"Cut", @selector(cut:), @"x"),
+        FMItem(@"Copy", @selector(copy:), @"c"),
+        FMItem(@"Paste", @selector(paste:), @"v"),
+        FMItem(@"Select All", @selector(selectAll:), @"a"),
+    ])];
+    [menu addItem:FMMenu(@"Window", @[
+        FMItem(@"Minimize", @selector(performMiniaturize:), @"m"),
+        FMItem(@"Close", @selector(performClose:), @"w"),
+    ])];
+    NSApp.mainMenu = menu;
+
+    self.controller = [FMWindowController new];
+    [self.controller showWindow:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {
+    return YES;
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    return [self.controller shouldQuit] ? NSTerminateNow : NSTerminateCancel;
+}
+
+@end
+
+int main(int argc, const char *argv[]) {
+    @autoreleasepool {
+        // The window's type, Poppins, ships inside the app.
+        for (NSURL *font in [[NSBundle mainBundle] URLsForResourcesWithExtension:@"ttf" subdirectory:@"Fonts"]) {
+            CTFontManagerRegisterFontsForURL((__bridge CFURLRef)font, kCTFontManagerScopeProcess, NULL);
+        }
+        NSApplication *app = [NSApplication sharedApplication];
+        FMAppDelegate *delegate = [FMAppDelegate new];
+        app.delegate = delegate;
+        [app run];
+    }
+    return 0;
+}

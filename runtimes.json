@@ -1,0 +1,118 @@
+{
+  "platforms": {
+    "macos-arm64": {
+      "from": "1.0.0a",
+      "runtime": {
+        "id": "macos-arm64-2",
+        "python": "3.9",
+        "url": "https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/download/runtimes/macos-arm64-2.tar.gz",
+        "sha256": "a0211bc5df6b8ec8c849e7f7427fb73685219db78892d0837c9919ca622c15ba",
+        "size": 120082816
+      },
+      "addons": [
+        {
+          "id": "macos-arm64-legacy-1",
+          "through": "1.4.0c",
+          "module": "flask",
+          "python": "3.9",
+          "url": "https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/download/runtimes/macos-arm64-legacy-1.tar.gz",
+          "sha256": "5eb9457e67b44533f66980a5787591a2e89f94886ffc9615a2455515516c0ac9",
+          "size": 60783615
+        }
+      ]
+    },
+    "macos-x86_64": {
+      "from": "1.0.0a",
+      "runtime": {
+        "id": "macos-x86_64-2",
+        "python": "3.8",
+        "url": "https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/download/runtimes/macos-x86_64-2.tar.gz",
+        "sha256": "f0212e602db844ca28a84654a55639d143216c17ffcf91a736c0dd536e5641e5",
+        "size": 121275924
+      },
+      "addons": [
+        {
+          "id": "macos-x86_64-legacy-1",
+          "through": "1.4.0c",
+          "module": "flask",
+          "python": "3.8",
+          "url": "https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/download/runtimes/macos-x86_64-legacy-1.tar.gz",
+          "sha256": "f7789322e5d881bb316706683986a98af197fa03549b5bbb73a3f9f6675cc92b",
+          "size": 65735970
+        }
+      ]
+    },
+    "macos-x86_64-10.15": {
+      "from": "1.0.0a",
+      "runtime": {
+        "id": "macos-x86_64-10.15-2",
+        "python": "3.8",
+        "url": "https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/download/runtimes/macos-x86_64-10.15-2.tar.gz",
+        "sha256": "1e02897fcb6aef1458c12491df318a9b41772e7e0d3d1fbc1ee585a2709fdd7b",
+        "size": 114746168
+      },
+      "addons": [
+        {
+          "id": "macos-x86_64-10.15-easyocr-1",
+          "through": "1.4.1b",
+          "module": "easyocr",
+          "python": "3.8",
+          "url": "https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/download/runtimes/macos-x86_64-10.15-easyocr-1.tar.gz",
+          "sha256": "a821c68c0e297309596c63b568d5cc579c1ef01217ca5411379769c66a0cc6cd",
+          "size": 221240565
+        },
+        {
+          "id": "macos-x86_64-10.15-legacy-1",
+          "through": "1.4.0c",
+          "module": "flask",
+          "python": "3.8",
+          "url": "https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/download/runtimes/macos-x86_64-10.15-legacy-1.tar.gz",
+          "sha256": "a253a0744fe1d1ca12797c368d5246b98d5c9c5d7775d2d9fe50457858151267",
+          "size": 44877768
+        }
+      ]
+    },
+    "macos-x86_64-10.12": {
+      "from": "1.4.0",
+      "runtime": {
+        "id": "macos-x86_64-10.12-2",
+        "python": "3.7",
+        "url": "https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/download/runtimes/macos-x86_64-10.12-2.tar.gz",
+        "sha256": "21bf5b48c694a2680be30b98b4412d16f645abb4bb08115ee184d0eea279dafd",
+        "size": 92830416
+      },
+      "addons": [
+        {
+          "id": "macos-x86_64-10.12-easyocr-1",
+          "through": "1.4.1b",
+          "module": "easyocr",
+          "python": "3.7",
+          "url": "https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/download/runtimes/macos-x86_64-10.12-easyocr-1.tar.gz",
+          "sha256": "a991c3fa079993f7def5f104f616ec0aa361738768649046367f6d0d7f14c7aa",
+          "size": 177384263
+        }
+      ]
+    },
+    "windows-x64": {
+      "from": "1.4.1a",
+      "runtime": {
+        "id": "windows-x64-2",
+        "python": "3.12",
+        "url": "https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/download/runtimes/windows-x64-2.zip",
+        "sha256": "2635ae271cf4a9c53861a5ffd2d7050e97d8fade6c6dd5f18309b7e61f351e2f",
+        "size": 154617548
+      },
+      "addons": [
+        {
+          "id": "windows-x64-easyocr-1",
+          "through": "1.4.1b",
+          "module": "easyocr",
+          "python": "3.12",
+          "url": "https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/download/runtimes/windows-x64-easyocr-1.zip",
+          "sha256": "a9e2b14033ef340368a26e4951c4803ff5446169f417421093252502dee5ba86",
+          "size": 249206001
+        }
+      ]
+    }
+  }
+}

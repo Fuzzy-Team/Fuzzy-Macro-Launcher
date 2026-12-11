@@ -1,0 +1,67 @@
+#!/bin/bash
+# Builds dist/Fuzzy-Macro-Launcher-<version>-macOS.zip: one app for Intel and Apple Silicon Macs,
+# macOS 10.12 and later. Needs the Xcode command-line tools. The app is signed ad hoc.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+HERE="$ROOT/macos"
+OUT="$ROOT/build/macos"
+VERSION="$(cat "$ROOT/VERSION")"
+NAME="Fuzzy Macro Launcher"
+APP="$OUT/$NAME.app"
+
+rm -rf "$OUT"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+
+# Each CPU gets its own oldest macOS: Apple Silicon starts at 11.
+SOURCES=("$HERE/main.m" "$HERE/FMLauncher.m" "$HERE/FMWindowController.m")
+FLAGS=(-fobjc-arc -O2 -Wall -Werror -Wno-deprecated-declarations -Werror=unguarded-availability-new -framework Cocoa -framework QuartzCore)
+clang -arch x86_64 -mmacosx-version-min=10.12 "${FLAGS[@]}" "${SOURCES[@]}" -o "$OUT/x86_64"
+clang -arch arm64 -mmacosx-version-min=11.0 "${FLAGS[@]}" "${SOURCES[@]}" -o "$OUT/arm64"
+lipo -create "$OUT/x86_64" "$OUT/arm64" -output "$APP/Contents/MacOS/$NAME"
+rm "$OUT/x86_64" "$OUT/arm64"
+
+mkdir -p "$APP/Contents/Resources/Fonts"
+cp "$ROOT"/assets/fonts/*.ttf "$ROOT/assets/fonts/OFL.txt" "$APP/Contents/Resources/Fonts/"
+
+ICONSET="$OUT/AppIcon.iconset"
+mkdir -p "$ICONSET"
+for size in 16 32 128 256; do
+    sips -z $size $size "$ROOT/assets/icon.png" -s format png --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
+    sips -z $((size * 2)) $((size * 2)) "$ROOT/assets/icon.png" -s format png --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+rm -rf "$ICONSET"
+
+cat > "$APP/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>$NAME</string>
+    <key>CFBundleIdentifier</key><string>com.fuzzyteam.fuzzymacrolauncher</string>
+    <key>CFBundleName</key><string>$NAME</string>
+    <key>CFBundleDisplayName</key><string>$NAME</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundleShortVersionString</key><string>$VERSION</string>
+    <key>CFBundleVersion</key><string>$VERSION</string>
+    <key>LSMinimumSystemVersion</key><string>10.12</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSHumanReadableCopyright</key><string>Fuzzy Team</string>
+    <!-- macOS asks the app that started the macro for permissions, so this is the launcher. -->
+    <key>NSAppleEventsUsageDescription</key><string>Fuzzy Macro opens, closes and arranges Roblox.</string>
+</dict>
+</plist>
+EOF
+
+# An ad hoc signature normally identifies the app by the hash of this exact build, so every rebuild or
+# update loses the permissions the user gave it. Naming the app by its identifier keeps them.
+codesign --force --sign - --requirements '=designated => identifier "com.fuzzyteam.fuzzymacrolauncher"' "$APP"
+codesign --verify --strict "$APP"
+
+mkdir -p "$ROOT/dist"
+ZIP="$ROOT/dist/Fuzzy-Macro-Launcher-$VERSION-macOS.zip"
+rm -f "$ZIP"
+ditto -c -k --keepParent "$APP" "$ZIP"
+echo "Built $ZIP"
