@@ -437,6 +437,75 @@ static void FMSearch(NSString *root, int depth, NSMutableArray *found) {
     return [servers intersectsSet:clients];
 }
 
+#pragma mark Debug export
+
+// The webhook, bot token and private server links a profile can hold. The macro's own profile export
+// empties the same ones.
+static BOOL FMIsSensitiveSetting(NSString *key, NSString *value) {
+    return [@[@"discord_bot_token", @"webhook_link", @"field_alt_webhook"] containsObject:key]
+        || ([key hasPrefix:@"tad_alt_"] && [key hasSuffix:@"_webhook"])
+        || [key containsString:@"private_server_link"]
+        || ([key hasPrefix:@"route_"] && [value hasPrefix:@"https://"]);
+}
+
+// A settings file with its sensitive values emptied. Lines are key=value.
+static NSString *FMScrubSettings(NSString *text) {
+    NSMutableArray *lines = [NSMutableArray array];
+    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+        NSRange equals = [line rangeOfString:@"="];
+        NSString *key = equals.location == NSNotFound ? nil : [line substringToIndex:equals.location];
+        BOOL sensitive = key && FMIsSensitiveSetting(key, [line substringFromIndex:NSMaxRange(equals)]);
+        [lines addObject:sensitive ? [key stringByAppendingString:@"="] : line];
+    }
+    return [lines componentsJoinedByString:@"\n"];
+}
+
+- (BOOL)exportDebugFor:(FMInstance *)instance to:(NSString *)zipPath error:(NSError **)error {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *folder = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID UUID].UUIDString];
+    if (![fm createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:error]) return NO;
+
+    // The profile as saved, so a profile the macro can't load is still in it.
+    NSString *macro = instance.macroPath;
+    NSString *current = [[NSString stringWithContentsOfFile:[macro stringByAppendingPathComponent:@"src/data/user/current_profile.txt"]
+                                                   encoding:NSUTF8StringEncoding error:nil]
+                         stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *name = current.length && ![current containsString:@"/"] && ![current containsString:@".."] ? current : @"default";
+    NSString *profile = [macro stringByAppendingPathComponent:[@"settings/profiles" stringByAppendingPathComponent:name]];
+    if ([fm fileExistsAtPath:profile]) {
+        NSString *target = [folder stringByAppendingPathComponent:[@"profile" stringByAppendingPathComponent:name]];
+        [fm createDirectoryAtPath:target withIntermediateDirectories:YES attributes:nil error:nil];
+        for (NSString *file in @[@"settings.txt", @"generalsettings.txt", @"fields.txt"]) {
+            NSString *text = [NSString stringWithContentsOfFile:[profile stringByAppendingPathComponent:file] encoding:NSUTF8StringEncoding error:nil];
+            if (!text) continue;
+            if (![file isEqualToString:@"fields.txt"]) text = FMScrubSettings(text);
+            [text writeToFile:[target stringByAppendingPathComponent:file] atomically:NO encoding:NSUTF8StringEncoding error:nil];
+        }
+    } else {
+        [[NSString stringWithFormat:@"Profile '%@' not found", name] writeToFile:[folder stringByAppendingPathComponent:@"profile_export_error.txt"]
+                                                                       atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    }
+
+    if ([fm fileExistsAtPath:instance.logPath]) [fm copyItemAtPath:instance.logPath toPath:[folder stringByAppendingPathComponent:@"latest.log"] error:nil];
+
+    NSString *python = [self.environmentPath stringByAppendingPathComponent:@"bin/python"];
+    NSString *pythonVersion = [[FMOutput(python, @[@"--version"]) stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+                               stringByReplacingOccurrencesOfString:@"Python " withString:@""];
+    NSString *info = [NSString stringWithFormat:@"platform=macOS %@\nmachine=%@\nchip=%@\npython_version=%@\nmacro_version=%@\n"
+                      "launcher_version=%@\ninstance=%@\n",
+                      [NSProcessInfo processInfo].operatingSystemVersionString,
+                      [self.platform containsString:@"arm64"] ? @"arm64" : @"x86_64",
+                      [self.platform containsString:@"arm64"] ? @"Apple Silicon" : @"Intel",
+                      pythonVersion.length ? pythonVersion : @"missing", instance.version ?: @"files missing",
+                      [NSBundle mainBundle].infoDictionary[@"CFBundleShortVersionString"] ?: @"unknown", instance.name];
+    [info writeToFile:[folder stringByAppendingPathComponent:@"system_info.txt"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
+
+    [fm removeItemAtPath:zipPath error:nil];
+    BOOL ok = FMRun(@"/usr/bin/ditto", @[@"-c", @"-k", folder, zipPath], error);
+    [fm removeItemAtPath:folder error:nil];
+    return ok;
+}
+
 #pragma mark Manifest
 
 // The newest runtimes.json, or the last one fetched when offline. FUZZY_LAUNCHER_MANIFEST points

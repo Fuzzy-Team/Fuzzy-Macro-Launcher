@@ -46,6 +46,9 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 // macro's local web server, so a connection to that server means it's open. This runs lsof, so call it
 // off the main thread.
 - (BOOL)macroWindowOpen:(pid_t)pid;
+// Writes a zip for support to zipPath: the instance's current profile, its log and system info. It reads the
+// files directly, so it works when the macro can't start. This runs tools, so call it off the main thread.
+- (BOOL)exportDebugFor:(FMInstance *)instance to:(NSString *)zipPath error:(NSError **)error;
 
 // These use the network and block, so call them off the main thread.
 // Releases this Mac can run, newest first.

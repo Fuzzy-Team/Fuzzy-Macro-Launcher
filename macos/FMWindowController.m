@@ -46,6 +46,12 @@ static NSAlert *FMAlert(void) {
     FMSetupView *_setup;
     BOOL _scanning;
     FMButton *_newButton, *_addButton, *_folderButton, *_renameButton, *_removeButton;
+    // Offered when a newer version than the instance's is out.
+    FMButton *_updateButton;
+    BOOL _checking;
+    // Copy, save and export the log, which the macro writes even when it can't start.
+    FMButton *_copyButton;
+    NSArray<FMButton *> *_logButtons;
     // The buttons that change the instance, off while its macro runs.
     NSArray<FMButton *> *_actions;
     // Everything that belongs to the selected instance, hidden when there is none.
@@ -97,6 +103,7 @@ static NSAlert *FMAlert(void) {
         [self buildInterface];
         [self reloadSelecting:[_launcher settings][@"selected"]];
         if ([_launcher settings][@"setupDone"]) [self findExisting]; else [self showSetup:nil];
+        [self checkForUpdates];
         // Follows the log as the macro writes it, and notices when the macro's window opens.
         [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     }
@@ -170,7 +177,19 @@ static NSAlert *FMAlert(void) {
     tools.distribution = NSStackViewDistributionFillEqually;
     tools.translatesAutoresizingMaskIntoConstraints = NO;
 
+    _updateButton = [[FMButton alloc] initWithTitle:@"Update" style:FMButtonPrimary target:self action:@selector(update:)];
+    _updateButton.compact = YES;
+    _updateButton.hidden = YES;
+
     NSTextField *logHeader = FMLabel(@"Log", 12, @"Medium", FMDim);
+    _copyButton = [[FMButton alloc] initWithTitle:@"Copy" style:FMButtonQuiet target:self action:@selector(copyLog:)];
+    FMButton *saveLog = [[FMButton alloc] initWithTitle:@"Save…" style:FMButtonQuiet target:self action:@selector(saveLog:)];
+    FMButton *exportDebug = [[FMButton alloc] initWithTitle:@"Export Debug…" style:FMButtonQuiet target:self action:@selector(exportDebug:)];
+    _logButtons = @[_copyButton, saveLog, exportDebug];
+    for (FMButton *button in _logButtons) button.compact = YES;
+    NSStackView *logTools = [NSStackView stackViewWithViews:_logButtons];
+    logTools.spacing = 8;
+    logTools.translatesAutoresizingMaskIntoConstraints = NO;
     NSView *logPanel = FMPanel(FMSurface);
     logPanel.layer.cornerRadius = 8;
     logPanel.layer.borderWidth = 1;
@@ -195,10 +214,10 @@ static NSAlert *FMAlert(void) {
     logScroll.translatesAutoresizingMaskIntoConstraints = NO;
     [logPanel addSubview:logScroll];
 
-    _instanceViews = @[_play, _renameButton, _removeButton, tools, logHeader, logPanel];
+    _instanceViews = @[_play, _renameButton, _removeButton, tools, logHeader, logTools, logPanel];
 
     for (NSView *view in @[sidebar, divider, header, scroll, _newButton, _addButton, _title, _subtitle, _renameButton, _removeButton,
-                           _play, stateBox, tools, logHeader, logPanel]) {
+                           _play, _updateButton, stateBox, tools, logHeader, logTools, logPanel]) {
         [content addSubview:view];
     }
     _setup = [FMSetupView new];
@@ -246,6 +265,8 @@ static NSAlert *FMAlert(void) {
         [_subtitle.topAnchor constraintEqualToAnchor:_title.bottomAnchor constant:2],
         [_subtitle.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
         [_subtitle.trailingAnchor constraintLessThanOrEqualToAnchor:content.trailingAnchor constant:-44],
+        [_updateButton.leadingAnchor constraintEqualToAnchor:_subtitle.trailingAnchor constant:14],
+        [_updateButton.centerYAnchor constraintEqualToAnchor:_subtitle.centerYAnchor],
 
         // What it's doing: the launch button and the state of the macro.
         [_play.topAnchor constraintEqualToAnchor:_subtitle.bottomAnchor constant:28],
@@ -262,9 +283,11 @@ static NSAlert *FMAlert(void) {
         [tools.topAnchor constraintEqualToAnchor:_play.bottomAnchor constant:22],
         [tools.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
         [tools.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-44],
-        [logHeader.topAnchor constraintEqualToAnchor:tools.bottomAnchor constant:26],
+        [logHeader.topAnchor constraintEqualToAnchor:tools.bottomAnchor constant:22],
         [logHeader.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
-        [logPanel.topAnchor constraintEqualToAnchor:logHeader.bottomAnchor constant:8],
+        [logTools.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-44],
+        [logTools.centerYAnchor constraintEqualToAnchor:logHeader.centerYAnchor],
+        [logPanel.topAnchor constraintEqualToAnchor:logHeader.bottomAnchor constant:12],
         [logPanel.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
         [logPanel.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-44],
         [logPanel.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-28],
@@ -349,10 +372,43 @@ static NSAlert *FMAlert(void) {
     _play.enabled = ready && !_busy && !_closing;
     for (FMButton *button in _actions) button.enabled = ready && !_busy && !running;
     _folderButton.enabled = ready && !_busy;
+    for (FMButton *button in _logButtons) button.enabled = ready && !_busy;
+    FMRelease *update = ready ? [self updateFor:instance] : nil;
+    _updateButton.hidden = !update;
+    if (update) _updateButton.title = [@"Update to " stringByAppendingString:update.tag];
+    _updateButton.enabled = ready && !_busy && !running;
     _newButton.enabled = _addButton.enabled = supported && !_busy && _setup.hidden;
     // An instance for a copy the user already had only forgets it; the files stay.
     _removeButton.title = instance.externalPath ? @"Remove…" : @"Delete…";
     [self showState];
+}
+
+// The newest release that's newer than the instance's version. Betas only count for someone on one, or
+// who has turned them on.
+- (FMRelease *)updateFor:(FMInstance *)instance {
+    NSString *version = instance.version;
+    if (!version) return nil;
+    // A letter after the numbers marks a beta, like 1.4.1b.
+    BOOL beta = [[_launcher settings][@"showBeta"] boolValue] || [[NSCharacterSet letterCharacterSet] characterIsMember:[version characterAtIndex:version.length - 1]];
+    for (FMRelease *release in _releases) {
+        if (release.beta && !beta) continue;
+        return FMCompareVersions(release.tag, version) == NSOrderedDescending ? release : nil;
+    }
+    return nil;
+}
+
+// Looks for new versions quietly, once the window is up. Offline just means no update shows.
+- (void)checkForUpdates {
+    if (_releases || _checking) return;
+    _checking = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSArray *releases = [self->_launcher releases:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_checking = NO;
+            if (releases.count) self->_releases = releases;
+            [self refresh];
+        });
+    });
 }
 
 // The state beside the Launch button: the run state of the macro, or the launcher's own work.
@@ -748,6 +804,26 @@ static NSAlert *FMAlert(void) {
     }
 }
 
+- (void)update:(id)sender {
+    FMInstance *instance = [self selected];
+    FMRelease *release = [self updateFor:instance];
+    if (!release) return;
+    NSAlert *alert = FMAlert();
+    alert.messageText = [NSString stringWithFormat:@"Update “%@” to %@?", instance.name, release.tag];
+    alert.informativeText = [NSString stringWithFormat:@"It's on %@ now.%@ Your profiles and patterns are kept.",
+                             instance.version, release.beta ? @" This is a beta." : @""];
+    [alert addButtonWithTitle:@"Update"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSAlertFirstButtonReturn) return;
+        [self work:^BOOL(FMProgress progress, NSError **error) {
+            return [self->_launcher installRelease:release.tag into:instance progress:progress error:error];
+        } done:^(BOOL ok) {
+            if (ok) [self setStatus:[NSString stringWithFormat:@"Updated to %@.", release.tag]];
+        }];
+    }];
+}
+
 - (void)repairInstall:(FMInstance *)instance {
     [self work:^BOOL(FMProgress progress, NSError **error) {
         NSString *version = instance.version;
@@ -767,6 +843,53 @@ static NSAlert *FMAlert(void) {
         return [self->_launcher pythonFor:instance replaceEnvironment:YES addonPath:NULL progress:progress error:error] != nil;
     } done:^(BOOL ok) {
         if (ok) [self setStatus:@"Environment repaired."];
+    }];
+}
+
+// The whole log file, not just the end the window shows.
+- (void)copyLog:(id)sender {
+    NSData *data = [NSData dataWithContentsOfFile:[self selected].logPath];
+    NSString *text = data.length ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+    if (!text) return [self alert:@"Nothing to copy" info:@"The log is empty. Launch Fuzzy Macro first."];
+    [[NSPasteboard generalPasteboard] clearContents];
+    [[NSPasteboard generalPasteboard] setString:text forType:NSPasteboardTypeString];
+    _copyButton.title = @"Copied";
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1.5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ self->_copyButton.title = @"Copy"; });
+}
+
+- (void)saveLog:(id)sender {
+    FMInstance *instance = [self selected];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:instance.logPath]) {
+        return [self alert:@"Nothing to save" info:@"There's no log yet. Launch Fuzzy Macro first."];
+    }
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.nameFieldStringValue = [instance.name stringByAppendingString:@" log.txt"];
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSModalResponseOK) return;
+        NSError *error = nil;
+        [[NSFileManager defaultManager] removeItemAtURL:panel.URL error:nil];
+        if (![[NSFileManager defaultManager] copyItemAtPath:instance.logPath toPath:panel.URL.path error:&error]) {
+            [self alert:@"Couldn't save the log" info:error.localizedDescription];
+        }
+    }];
+}
+
+// A zip for support with the profile, log and system info, which works even when the macro won't start.
+- (void)exportDebug:(id)sender {
+    FMInstance *instance = [self selected];
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.nameFieldStringValue = [NSString stringWithFormat:@"fuzzy_debug_%d.zip", (int)[NSDate date].timeIntervalSince1970];
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSModalResponseOK) return;
+        NSURL *url = panel.URL;
+        [self work:^BOOL(FMProgress progress, NSError **error) {
+            progress(-1, @"Exporting debug folder");
+            return [self->_launcher exportDebugFor:instance to:url.path error:error];
+        } done:^(BOOL ok) {
+            if (!ok) return;
+            [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[url]];
+            [self setStatus:@"Saved the debug folder."];
+        }];
     }];
 }
 

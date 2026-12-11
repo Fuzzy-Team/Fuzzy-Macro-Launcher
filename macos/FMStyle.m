@@ -66,13 +66,13 @@ NSView *FMPanel(NSColor *color) {
     NSMutableParagraphStyle *center = [NSMutableParagraphStyle new];
     center.alignment = NSTextAlignmentCenter;
     self.attributedTitle = [[NSAttributedString alloc] initWithString:self.title attributes:@{
-        NSFontAttributeName: FMType(_style == FMButtonPrimary ? @"SemiBold" : @"Medium", _style == FMButtonPrimary ? 17 : _compact ? 12 : 13),
+        NSFontAttributeName: FMType(_style == FMButtonPrimary ? @"SemiBold" : @"Medium", _compact ? 12 : _style == FMButtonPrimary ? 17 : 13),
         NSForegroundColorAttributeName: ink,
         NSParagraphStyleAttributeName: center,
     }];
 }
 
-- (void)setTitle:(NSString *)title { [super setTitle:title]; [self restyle]; }
+- (void)setTitle:(NSString *)title { [super setTitle:title]; [self restyle]; [self invalidateIntrinsicContentSize]; }
 - (void)setRunning:(BOOL)running { _running = running; [self restyle]; }
 - (void)setCompact:(BOOL)compact { _compact = compact; [self restyle]; [self invalidateIntrinsicContentSize]; }
 - (void)setHighlighted:(BOOL)highlighted { [super setHighlighted:highlighted]; [self restyle]; }

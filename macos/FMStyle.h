@@ -25,7 +25,7 @@ typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMBu
 @interface FMButton : NSButton
 @property (nonatomic) FMButtonStyle style;
 @property (nonatomic) BOOL running;
-// A smaller button that sizes itself to its title, for the instance's rename and delete.
+// A smaller button that sizes itself to its title, for the instance's rename and delete, update and log buttons.
 @property (nonatomic) BOOL compact;
 - (instancetype)initWithTitle:(NSString *)title style:(FMButtonStyle)style target:(id)target action:(SEL)action;
 @end
