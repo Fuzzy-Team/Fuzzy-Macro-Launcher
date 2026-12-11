@@ -6,6 +6,14 @@ Every instance uses `fuzzy-macro-env` in your home folder, the same Python envir
 
 Runs on macOS 10.12 and later (Intel and Apple Silicon) and on 64-bit Windows 10 and 11.
 
+## Download
+
+Get the latest zip from the [releases page](https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/latest).
+
+**Mac:** download `Fuzzy-Macro-Launcher-<version>-macOS.zip` and unzip it. Drag Fuzzy Macro Launcher to your Applications folder and open it. The app isn't signed, so macOS blocks it the first time. Go to System Settings, then Privacy & Security, and click Open Anyway. On older macOS versions, right-click the app and choose Open instead.
+
+**Windows:** download `Fuzzy-Macro-Launcher-<version>-Windows.zip` and extract all of it to a folder. Keep the `.exe` and the `.config` file together. Run Fuzzy Macro Launcher.exe. If SmartScreen warns you, click More info, then Run anyway.
+
 ## Building
 
 - Mac app: `macos/build.sh` (needs the Xcode command-line tools).
