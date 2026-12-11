@@ -1,12 +1,10 @@
-# Builds both launcher apps on every push. A v* tag also publishes them as a release.
+# Pushing a v* tag builds both launcher apps and publishes them as a release.
 # Run it by hand with "Windows runtimes" ticked to build the Windows runtimes, which only build on Windows.
 name: Build
 
 on:
   push:
-    branches: ["**"]
     tags: ["v*"]
-  pull_request:
   workflow_dispatch:
     inputs:
       windows_runtimes:
