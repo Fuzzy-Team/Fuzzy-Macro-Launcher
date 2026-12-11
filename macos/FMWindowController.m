@@ -4,6 +4,7 @@
 #import "FMStyle.h"
 #import "FMPermissions.h"
 #import "FMSetupView.h"
+#include <fcntl.h>
 #include <signal.h>
 
 
@@ -185,7 +186,8 @@ static NSAlert *FMAlert(void) {
     _copyButton = [[FMButton alloc] initWithTitle:@"Copy" style:FMButtonQuiet target:self action:@selector(copyLog:)];
     FMButton *saveLog = [[FMButton alloc] initWithTitle:@"Save…" style:FMButtonQuiet target:self action:@selector(saveLog:)];
     FMButton *exportDebug = [[FMButton alloc] initWithTitle:@"Export Debug…" style:FMButtonQuiet target:self action:@selector(exportDebug:)];
-    _logButtons = @[_copyButton, saveLog, exportDebug];
+    FMButton *clearLog = [[FMButton alloc] initWithTitle:@"Clear" style:FMButtonDangerous target:self action:@selector(clearLog:)];
+    _logButtons = @[_copyButton, saveLog, exportDebug, clearLog];
     for (FMButton *button in _logButtons) button.compact = YES;
     NSStackView *logTools = [NSStackView stackViewWithViews:_logButtons];
     logTools.spacing = 8;
@@ -701,7 +703,9 @@ static NSAlert *FMAlert(void) {
 
 - (void)start:(FMInstance *)instance python:(NSString *)python addon:(NSString *)addon {
     [[NSFileManager defaultManager] createFileAtPath:instance.logPath contents:nil attributes:nil];
-    NSFileHandle *log = [NSFileHandle fileHandleForWritingAtPath:instance.logPath];
+    // Appending keeps the macro's next lines at the start of the log after Clear empties it.
+    int logFile = open(instance.logPath.fileSystemRepresentation, O_WRONLY | O_APPEND);
+    NSFileHandle *log = [[NSFileHandle alloc] initWithFileDescriptor:logFile closeOnDealloc:YES];
     NSTask *task = [NSTask new];
     task.launchPath = python;
     // -s leaves out packages the user installed for their own Python, so only the runtime's load.
@@ -855,6 +859,22 @@ static NSAlert *FMAlert(void) {
     [[NSPasteboard generalPasteboard] setString:text forType:NSPasteboardTypeString];
     _copyButton.title = @"Copied";
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1.5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ self->_copyButton.title = @"Copy"; });
+}
+
+- (void)clearLog:(id)sender {
+    FMInstance *instance = [self selected];
+    NSAlert *alert = FMAlert();
+    alert.messageText = [NSString stringWithFormat:@"Clear the log of “%@”?", instance.name];
+    alert.informativeText = @"This empties the log. Copy or save it first if you want to keep it.";
+    [alert addButtonWithTitle:@"Clear"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSAlertFirstButtonReturn) return;
+        NSFileHandle *file = [NSFileHandle fileHandleForWritingAtPath:instance.logPath];
+        [file truncateFileAtOffset:0];
+        [file closeFile];
+        [self pollLog];
+    }];
 }
 
 - (void)saveLog:(id)sender {
