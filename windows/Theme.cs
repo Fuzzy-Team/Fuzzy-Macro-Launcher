@@ -21,6 +21,9 @@ namespace FuzzyMacroLauncher
         public static readonly Color Honey = Color.FromArgb(0xAB, 0x80, 0x62);
         public static readonly Color HoneyHover = Color.FromArgb(0xCD, 0x99, 0x75);
         public static readonly Color Danger = Color.FromArgb(0xF0, 0x47, 0x47);
+        // The macro's state dot: green while it runs, grey while it doesn't.
+        public static readonly Color Live = Color.FromArgb(0x4C, 0xAF, 0x7A);
+        public static readonly Color Idle = Color.FromArgb(0x66, 0x66, 0x66);
         // Honey at 15% over the sidebar, for the selected instance.
         public static readonly Color Selected = Color.FromArgb(51, 45, 40);
 
@@ -256,6 +259,28 @@ namespace FuzzyMacroLauncher
         {
             if (disposing) timer.Dispose();
             base.Dispose(disposing);
+        }
+    }
+
+    // A small round dot in one colour.
+    class StateDot : Control
+    {
+        Color color = Theme.Idle;
+
+        public StateDot()
+        {
+            Size = new Size(10, 10);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        public Color Color { get { return color; } set { color = value; Invalidate(); } }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(Parent != null ? Parent.BackColor : Theme.Background);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var brush = new SolidBrush(color)) g.FillEllipse(brush, 0, 0, Width - 1, Height - 1);
         }
     }
 

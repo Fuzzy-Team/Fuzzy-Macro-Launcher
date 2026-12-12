@@ -42,6 +42,10 @@ namespace FuzzyMacroLauncher
         // automatically. null for instances the launcher installed itself. Removing such an instance leaves it alone.
         public string ExternalPath;
         public string MacroPath { get { return ExternalPath ?? System.IO.Path.Combine(Path, "macro"); } }
+        // What the macro prints while the launcher runs it.
+        public string LogPath { get { return System.IO.Path.Combine(Path, "latest.log"); } }
+        // The macro writes its run state here as it changes.
+        public string StatePath { get { return System.IO.Path.Combine(Path, "run_state"); } }
 
         // Read from the macro's files each time, since the macro can update itself. null when missing.
         public string Version
@@ -381,6 +385,122 @@ namespace FuzzyMacroLauncher
         static void DeleteFolder(string path)
         {
             if (Directory.Exists(path)) Directory.Delete(path, true);
+        }
+
+        #endregion
+
+        #region Log and debug export
+
+        // The log's text from offset on, without a character cut off at either end. next is where the following
+        // read starts. The macro may be writing, so the file is opened shared. Clearing the log while the macro
+        // writes can leave blank bytes before its next lines, which are dropped.
+        public static string ReadLog(string path, long offset, out long next)
+        {
+            next = offset;
+            byte[] data;
+            try
+            {
+                using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    file.Seek(offset, SeekOrigin.Begin);
+                    data = new byte[Math.Max(0, file.Length - offset)];
+                    int read = 0, count;
+                    while (read < data.Length && (count = file.Read(data, read, data.Length - read)) > 0) read += count;
+                    if (read < data.Length) Array.Resize(ref data, read);
+                }
+            }
+            catch (IOException) { return ""; }
+            catch (UnauthorizedAccessException) { return ""; }
+
+            int start = 0, end = data.Length;
+            // A read that starts mid-file may start inside a character, and one that ends may end inside one.
+            while (start < end && start < 3 && (data[start] & 0xC0) == 0x80) start++;
+            for (int i = end; i > start && i + 4 > end; i--)
+            {
+                var b = data[i - 1];
+                if ((b & 0xC0) == 0x80) continue;
+                int length = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : b >= 0xC0 ? 2 : 1;
+                if (end - (i - 1) < length) end = i - 1;
+                break;
+            }
+            next = offset + end;
+            return new string(Encoding.UTF8.GetString(data, start, end - start).Where(c => c != '\0').ToArray());
+        }
+
+        // Empties the log. The macro can have it open.
+        public static void ClearLog(string path)
+        {
+            using (var file = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) file.SetLength(0);
+        }
+
+        // The webhook, bot token and private server links a profile can hold. The macro's own profile export
+        // empties the same ones.
+        static bool IsSensitiveSetting(string key, string value)
+        {
+            return key == "discord_bot_token" || key == "webhook_link" || key == "field_alt_webhook"
+                || (key.StartsWith("tad_alt_", StringComparison.Ordinal) && key.EndsWith("_webhook", StringComparison.Ordinal))
+                || key.Contains("private_server_link")
+                || (key.StartsWith("route_", StringComparison.Ordinal) && value.StartsWith("https://", StringComparison.Ordinal));
+        }
+
+        // A settings file with its sensitive values emptied. Lines are key=value.
+        static string ScrubSettings(string text)
+        {
+            var lines = text.Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                int equals = lines[i].IndexOf('=');
+                if (equals < 0) continue;
+                var key = lines[i].Substring(0, equals);
+                if (IsSensitiveSetting(key, lines[i].Substring(equals + 1))) lines[i] = key + "=" + (lines[i].EndsWith("\r") ? "\r" : "");
+            }
+            return string.Join("\n", lines);
+        }
+
+        static void AddText(ZipArchive zip, string name, string text)
+        {
+            var bytes = new UTF8Encoding(false).GetBytes(text);
+            using (var stream = zip.CreateEntry(name).Open()) stream.Write(bytes, 0, bytes.Length);
+        }
+
+        // A zip for support with the profile, log and system info, which works even when the macro won't start.
+        public void ExportDebug(Instance instance, string zipPath)
+        {
+            if (File.Exists(zipPath)) File.Delete(zipPath);
+            using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                // The profile as saved, so a profile the macro can't load is still in it.
+                var macro = instance.MacroPath;
+                string current = "";
+                try { current = File.ReadAllText(Path.Combine(macro, "src", "data", "user", "current_profile.txt")).Trim(); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                var name = current.Length > 0 && current.IndexOfAny(new[] { '/', '\\' }) < 0 && !current.Contains("..") ? current : "default";
+                var profile = Path.Combine(macro, "settings", "profiles", name);
+                if (Directory.Exists(profile))
+                {
+                    foreach (var file in new[] { "settings.txt", "generalsettings.txt", "fields.txt" })
+                    {
+                        string text;
+                        try { text = File.ReadAllText(Path.Combine(profile, file)); }
+                        catch (IOException) { continue; }
+                        catch (UnauthorizedAccessException) { continue; }
+                        AddText(zip, "profile/" + name + "/" + file, file == "fields.txt" ? text : ScrubSettings(text));
+                    }
+                }
+                else
+                {
+                    AddText(zip, "profile_export_error.txt", "Profile '" + name + "' not found");
+                }
+
+                long next;
+                if (File.Exists(instance.LogPath)) AddText(zip, "latest.log", ReadLog(instance.LogPath, 0, out next));
+
+                var python = (Output(Path.Combine(EnvironmentPath, "Scripts", "python.exe"), "--version") ?? "").Trim().Replace("Python ", "");
+                AddText(zip, "system_info.txt", "platform=" + Environment.OSVersion.VersionString + "\nmachine=x86_64\npython_version="
+                    + (python.Length > 0 ? python : "missing") + "\nmacro_version=" + (instance.Version ?? "files missing") + "\nlauncher_version="
+                    + System.Reflection.Assembly.GetExecutingAssembly().GetName().Version.ToString(3) + "\ninstance=" + instance.Name + "\n");
+            }
         }
 
         #endregion
