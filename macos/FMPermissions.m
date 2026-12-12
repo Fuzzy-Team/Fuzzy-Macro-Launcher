@@ -44,7 +44,7 @@ NSArray<FMPermission *> *FMPermissions(void) {
     // macOS 27 renamed Accessibility, and from 27.3 it's allowed under System & App Protection Override.
     BOOL override = os.majorVersion > 27 || (os.majorVersion == 27 && os.minorVersion >= 3);
     NSString *keys = @"Lets Fuzzy Macro send key presses.";
-    if (override) keys = [keys stringByAppendingString:@" Allow it under System & App Protection Override, then add Roblox.app set to At Any Time."];
+    if (override) keys = [keys stringByAppendingString:@" Allow it under System & App Protection Override, then add Roblox.app set to Always."];
     else if (os.majorVersion == 27) keys = [keys stringByAppendingString:@" Called Device Control and Data Access on this macOS."];
 
     [list addObject:[[FMPermission alloc] initWithName:@"Accessibility" detail:keys required:YES
