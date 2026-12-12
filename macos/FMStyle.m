@@ -99,6 +99,11 @@ static NSImage *FMIconImage(NSString *name, NSColor *color) {
             FMStroke(FMLines(2.5, 9, 2.5, 2.5, 13.5, 2.5, 13.5, 9));
             FMStroke(FMLines(8, 13.5, 8, 6));
             FMStroke(FMLines(5, 8.5, 8, 5.5, 11, 8.5));
+        } else if ([name isEqualToString:@"refresh"]) {
+            NSBezierPath *arc = [NSBezierPath bezierPath];
+            [arc appendBezierPathWithArcWithCenter:NSMakePoint(8, 8) radius:5 startAngle:30 endAngle:320 clockwise:NO];
+            FMStroke(arc);
+            FMStroke(FMLines(8.4, 3.8, 11.8, 4.8, 11.4, 1.2));
         } else if ([name isEqualToString:@"check"]) {
             FMStroke(FMLines(3, 8.5, 6.5, 5, 13, 11.5));
         }

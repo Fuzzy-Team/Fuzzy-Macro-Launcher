@@ -34,7 +34,7 @@ namespace FuzzyMacroLauncher
         readonly ToolStripMenuItem deleteItem = new ToolStripMenuItem();
         readonly ToolTip tips = new ToolTip();
         // Offered when a newer launcher is out. Once its update is in, closing doesn't ask.
-        readonly FlatButton launcherButton;
+        readonly FlatButton launcherButton, checkButton;
         readonly Panel launcherHolder;
         LauncherRelease launcherUpdate;
         bool updatingLauncher, checkingLauncher;
@@ -134,8 +134,13 @@ namespace FuzzyMacroLauncher
             launcherButton = new FlatButton("Update Launcher", ButtonKind.Primary) { Size = new Size(124, 28), Location = new Point(0, 10) };
             launcherButton.Font = Theme.Type("SemiBold", 9.5f);
             launcherButton.Click += (s, e) => UpdateLauncher();
-            launcherHolder = new Panel { Dock = DockStyle.Right, Width = 124, Visible = false };
+            // Looks for updates to the launcher and to the instance's version. It gives way to the update button.
+            checkButton = new FlatButton("", ButtonKind.Quiet) { Glyph = "\uE72C", Size = new Size(38, 30), Location = new Point(86, 9) };
+            checkButton.Click += (s, e) => CheckUpdates();
+            tips.SetToolTip(checkButton, "Check for Updates");
+            launcherHolder = new Panel { Dock = DockStyle.Right, Width = 124 };
             launcherHolder.Controls.Add(launcherButton);
+            launcherHolder.Controls.Add(checkButton);
             heading.Dock = DockStyle.Fill;
             var headingRow = new Panel { Dock = DockStyle.Top, Height = 44 };
             headingRow.Controls.Add(heading);
@@ -420,8 +425,9 @@ namespace FuzzyMacroLauncher
             play.Enabled = ready && !busy && !closing;
             foreach (var button in actions) button.Enabled = ready && !busy && !isRunning;
             openFolder.Enabled = moreButton.Enabled = ready && !busy;
-            launcherHolder.Visible = launcherUpdate != null;
-            launcherButton.Enabled = !busy;
+            launcherButton.Visible = launcherUpdate != null;
+            checkButton.Visible = launcherUpdate == null;
+            launcherButton.Enabled = checkButton.Enabled = !busy;
             foreach (var button in logButtons) button.Enabled = ready && !busy;
             var update = ready ? UpdateFor(instance) : null;
             updateButton.Visible = update != null;
@@ -1030,24 +1036,37 @@ namespace FuzzyMacroLauncher
         }
 
         // Looks for a newer launcher quietly, once the window is up. Offline just means no update shows.
-        void CheckLauncher()
+        // Looks for a newer launcher. At startup it's quiet; from the button it says what it found.
+        void CheckLauncher(bool announce = false)
         {
             if (checkingLauncher) return;
             checkingLauncher = true;
             var thread = new Thread(() =>
             {
                 LauncherRelease found = null;
+                string problem = null;
                 try { found = launcher.CheckLauncher(); }
-                catch (Exception) { }
+                catch (Exception e) { problem = e.Message; }
                 Post(() =>
                 {
                     checkingLauncher = false;
                     if (found != null) launcherUpdate = found;
                     RefreshView();
+                    if (!announce) return;
+                    if (found != null) UpdateLauncher();
+                    else if (problem != null) Dialogs.Choose(this, "Couldn't check for updates", problem, "OK");
+                    else Dialogs.Choose(this, "The launcher is up to date", "You have version " + Launcher.LauncherVersion, "OK");
                 });
             });
             thread.IsBackground = true;
             thread.Start();
+        }
+
+        void CheckUpdates()
+        {
+            releases = null;
+            CheckForUpdates();
+            CheckLauncher(true);
         }
 
         void UpdateLauncher()

@@ -75,7 +75,7 @@ static NSView *FMNotes(NSString *notes) {
     FMButton *_updateButton;
     BOOL _checking;
     // Offered when a newer launcher is out. Once its update is on the way, quitting doesn't ask.
-    FMButton *_launcherButton;
+    FMButton *_launcherButton, *_checkButton;
     FMLauncherUpdate *_launcherUpdate;
     BOOL _updatingLauncher;
     // The macro's state in the menu bar, when that's turned on.
@@ -271,10 +271,12 @@ static NSView *FMNotes(NSString *notes) {
     _launcherButton = [[FMButton alloc] initWithTitle:@"Update Launcher" style:FMButtonPrimary target:self action:@selector(updateLauncher:)];
     _launcherButton.compact = YES;
     _launcherButton.hidden = YES;
+    // Looks for updates to the launcher and to the instance's version. It gives way to the update button.
+    _checkButton = [self iconButton:@"refresh" tip:@"Check for Updates" action:@selector(checkUpdates:)];
 
     _instanceViews = @[_play, tools, logHeader, _logSearch, _errorsOnly, logTools, logPanel];
 
-    for (NSView *view in @[sidebar, divider, header, scroll, sidebarTools, _launcherButton, _title, _subtitle,
+    for (NSView *view in @[sidebar, divider, header, scroll, sidebarTools, _launcherButton, _checkButton, _title, _subtitle,
                            _play, _updateButton, stateBox, tools, logHeader, _logSearch, _errorsOnly, logTools, logPanel]) {
         [content addSubview:view];
     }
@@ -316,6 +318,8 @@ static NSView *FMNotes(NSString *notes) {
         [header.leadingAnchor constraintEqualToAnchor:sidebar.leadingAnchor constant:24],
         [_launcherButton.trailingAnchor constraintEqualToAnchor:sidebar.trailingAnchor constant:-16],
         [_launcherButton.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
+        [_checkButton.trailingAnchor constraintEqualToAnchor:sidebar.trailingAnchor constant:-16],
+        [_checkButton.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
         [scroll.topAnchor constraintEqualToAnchor:header.bottomAnchor constant:10],
         [scroll.leadingAnchor constraintEqualToAnchor:sidebar.leadingAnchor],
         [scroll.trailingAnchor constraintEqualToAnchor:sidebar.trailingAnchor],
@@ -445,6 +449,8 @@ static NSView *FMNotes(NSString *notes) {
     _folderButton.enabled = _moreButton.enabled = ready && !_busy;
     _launcherButton.hidden = !_launcherUpdate;
     _launcherButton.enabled = !_busy;
+    _checkButton.hidden = _launcherUpdate != nil;
+    _checkButton.enabled = !_busy;
     for (FMButton *button in _logButtons) button.enabled = ready && !_busy;
     FMRelease *update = ready ? [self updateFor:instance] : nil;
     _updateButton.hidden = !update;
@@ -1203,6 +1209,12 @@ static NSView *FMNotes(NSString *notes) {
             [self alert:@"The launcher is up to date" info:[@"You have version " stringByAppendingString:self->_launcher.launcherVersion]];
         });
     });
+}
+
+- (void)checkUpdates:(id)sender {
+    _releases = nil;
+    [self checkForUpdates];
+    [self checkLauncherUpdates:nil];
 }
 
 - (void)checkLauncherUpdates:(id)sender {
