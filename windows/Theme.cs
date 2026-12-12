@@ -101,6 +101,12 @@ namespace FuzzyMacroLauncher
             catch (EntryPointNotFoundException) { }
         }
 
+        // A right-click menu in the same colours.
+        public static ContextMenuStrip Menu()
+        {
+            return new ContextMenuStrip { Font = Type("Regular", 9.5f), Renderer = new MenuRenderer(), ShowImageMargin = false, BackColor = Surface, ForeColor = Text };
+        }
+
         // The dialogs the launcher builds use the same colours.
         public static void Dress(Control control)
         {
@@ -139,6 +145,32 @@ namespace FuzzyMacroLauncher
         }
     }
 
+    class MenuColors : ProfessionalColorTable
+    {
+        public override Color ToolStripDropDownBackground { get { return Theme.Surface; } }
+        public override Color ImageMarginGradientBegin { get { return Theme.Surface; } }
+        public override Color ImageMarginGradientMiddle { get { return Theme.Surface; } }
+        public override Color ImageMarginGradientEnd { get { return Theme.Surface; } }
+        public override Color MenuBorder { get { return Theme.Border; } }
+        public override Color MenuItemBorder { get { return Theme.Selected; } }
+        public override Color MenuItemSelected { get { return Theme.Selected; } }
+        public override Color MenuItemSelectedGradientBegin { get { return Theme.Selected; } }
+        public override Color MenuItemSelectedGradientEnd { get { return Theme.Selected; } }
+        public override Color SeparatorDark { get { return Theme.Border; } }
+        public override Color SeparatorLight { get { return Theme.Surface; } }
+    }
+
+    class MenuRenderer : ToolStripProfessionalRenderer
+    {
+        public MenuRenderer() : base(new MenuColors()) { RoundedEdges = false; }
+
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            e.TextColor = !e.Item.Enabled ? Theme.Idle : e.Item.Selected ? Theme.Honey : Theme.Text;
+            base.OnRenderItemText(e);
+        }
+    }
+
     enum ButtonKind { Quiet, Primary, Danger }
 
     // Every button in the window, drawn here so it matches the macro's.
@@ -158,6 +190,12 @@ namespace FuzzyMacroLauncher
 
         // Red, for the Launch button while the macro runs.
         public bool Stop { get { return stop; } set { stop = value; Invalidate(); } }
+
+        static readonly Font IconFont = new Font("Segoe MDL2 Assets", 11f, GraphicsUnit.Point);
+        string glyph;
+
+        // An icon from Segoe MDL2 Assets, which Windows 10 and 11 have, in place of the text. Give it a tooltip.
+        public string Glyph { get { return glyph; } set { glyph = value; Invalidate(); } }
 
         protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { hover = false; pressed = false; Invalidate(); base.OnMouseLeave(e); }
@@ -202,7 +240,7 @@ namespace FuzzyMacroLauncher
             using (var brush = new SolidBrush(ink))
             using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter })
             {
-                g.DrawString(Text, Font, brush, new RectangleF(4, 0, Width - 8, Height), format);
+                g.DrawString(glyph ?? Text, glyph != null ? IconFont : Font, brush, new RectangleF(4, 0, Width - 8, Height), format);
             }
         }
     }
