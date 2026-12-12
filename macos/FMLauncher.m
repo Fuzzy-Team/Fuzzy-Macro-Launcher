@@ -6,7 +6,9 @@
 static NSString *const MacroRepo = @"https://github.com/Fuzzy-Team/Fuzzy-Macro";
 static NSString *const ReleasesAPI = @"https://api.github.com/repos/Fuzzy-Team/Fuzzy-Macro/releases?per_page=100";
 static NSString *const ManifestURL = @"https://raw.githubusercontent.com/Fuzzy-Team/Fuzzy-Macro-Launcher/main/runtimes.json";
-static NSString *const LauncherReleaseAPI = @"https://api.github.com/repos/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/latest";
+// The launcher's own releases are read from github.com, which has no hourly limit like the API does.
+static NSString *const LauncherLatestPage = @"https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/latest";
+static NSString *const LauncherDownloadURL = @"https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/download";
 
 static NSError *FMError(NSString *message) {
     return [NSError errorWithDomain:@"FuzzyMacroLauncher" code:1 userInfo:@{NSLocalizedDescriptionKey: message}];
@@ -65,6 +67,58 @@ static NSData *FMGet(NSString *url, NSError **error) {
     }] resume];
     dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
     if (failure && error) *error = failure;
+    return result;
+}
+
+// Where a page ends up after its redirects. releases/latest ends at the newest release's page.
+static NSURL *FMFinalURL(NSString *url, NSError **error) {
+    __block NSURL *result = nil;
+    __block NSError *failure = nil;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    NSMutableURLRequest *request = FMRequest([NSURL URLWithString:url]);
+    request.HTTPMethod = @"HEAD";
+    [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *e) {
+        NSInteger status = [(NSHTTPURLResponse *)response statusCode];
+        if (e) failure = e;
+        else if (status != 200) failure = FMError([NSString stringWithFormat:@"The server answered with error %ld.", (long)status]);
+        else result = response.URL;
+        dispatch_semaphore_signal(done);
+    }] resume];
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    if (failure && error) *error = failure;
+    return result;
+}
+
+// GitHub's API answers an anonymous caller 60 times an hour. The last answer is kept with its ETag, which
+// GitHub counts for nothing when nothing changed, and it's used when the limit or the connection stops a
+// new one.
+static NSData *FMGetCached(NSString *url, NSString *cachePath, NSError **error) {
+    NSString *etagPath = [cachePath stringByAppendingString:@".etag"];
+    NSData *cached = [NSData dataWithContentsOfFile:cachePath];
+    NSString *etag = cached ? [NSString stringWithContentsOfFile:etagPath encoding:NSUTF8StringEncoding error:nil] : nil;
+    NSMutableURLRequest *request = FMRequest([NSURL URLWithString:url]);
+    if (etag.length) [request setValue:etag forHTTPHeaderField:@"If-None-Match"];
+    __block NSData *result = nil;
+    __block NSString *fresh = nil;
+    __block NSError *failure = nil;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *e) {
+        NSInteger status = [(NSHTTPURLResponse *)response statusCode];
+        if (e) failure = e;
+        else if (status == 304) result = cached;
+        else if (status == 200) {
+            result = data;
+            fresh = ((NSHTTPURLResponse *)response).allHeaderFields[@"ETag"];
+        } else failure = FMError([NSString stringWithFormat:@"The server answered with error %ld.", (long)status]);
+        dispatch_semaphore_signal(done);
+    }] resume];
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    if (result && fresh) {
+        [result writeToFile:cachePath atomically:YES];
+        [fresh writeToFile:etagPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+    if (!result && cached) return cached;
+    if (!result && error) *error = failure;
     return result;
 }
 
@@ -735,23 +789,15 @@ static NSArray<NSString *> *FMProfileNames(NSString *root) {
 }
 
 - (FMLauncherUpdate *)launcherUpdate:(NSError **)error {
-    NSData *data = FMGet(LauncherReleaseAPI, error);
-    NSDictionary *release = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    NSString *tag = [release isKindOfClass:[NSDictionary class]] ? release[@"tag_name"] : nil;
+    NSString *tag = FMFinalURL(LauncherLatestPage, error).lastPathComponent;
     NSString *version = [tag hasPrefix:@"v"] ? [tag substringFromIndex:1] : tag;
     NSInteger parts[3];
     NSString *letter;
-    if (![version isKindOfClass:[NSString class]] || !FMParseVersion(version, parts, &letter)
-        || FMCompareVersions(version, self.launcherVersion) != NSOrderedDescending) return nil;
-    for (NSDictionary *asset in release[@"assets"]) {
-        if (![asset[@"name"] hasSuffix:@"-macOS.zip"]) continue;
-        FMLauncherUpdate *update = [FMLauncherUpdate new];
-        update.version = version;
-        update.url = asset[@"browser_download_url"];
-        update.notes = [release[@"body"] isKindOfClass:[NSString class]] ? release[@"body"] : @"";
-        return update;
-    }
-    return nil;
+    if (!version || !FMParseVersion(version, parts, &letter) || FMCompareVersions(version, self.launcherVersion) != NSOrderedDescending) return nil;
+    FMLauncherUpdate *update = [FMLauncherUpdate new];
+    update.version = version;
+    update.url = [NSString stringWithFormat:@"%@/%@/Fuzzy-Macro-Launcher-%@-macOS.zip", LauncherDownloadURL, tag, version];
+    return update;
 }
 
 - (BOOL)installLauncherUpdate:(FMLauncherUpdate *)update progress:(FMProgress)progress error:(NSError **)error {
@@ -829,7 +875,7 @@ static NSArray<NSString *> *FMProfileNames(NSString *root) {
 - (NSArray<FMRelease *> *)releases:(NSError **)error {
     NSDictionary *manifest = [self manifest:error];
     if (!manifest) return nil;
-    NSData *data = FMGet(ReleasesAPI, error);
+    NSData *data = FMGetCached(ReleasesAPI, [self.root stringByAppendingPathComponent:@"releases.json"], error);
     NSArray *list = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     if (![list isKindOfClass:[NSArray class]]) {
         if (data && error) *error = FMError(@"GitHub sent a list of versions the launcher couldn't read.");

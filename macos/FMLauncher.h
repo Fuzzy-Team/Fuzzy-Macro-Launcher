@@ -27,7 +27,6 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 @interface FMLauncherUpdate : NSObject
 @property (copy) NSString *version;
 @property (copy) NSString *url;
-@property (copy) NSString *notes;
 @end
 
 @interface FMLauncher : NSObject

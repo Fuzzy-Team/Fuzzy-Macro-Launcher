@@ -40,7 +40,6 @@ namespace FuzzyMacroLauncher
     {
         public string Version;
         public string Url;
-        public string Notes = "";
     }
 
     // One line of the health check.
@@ -114,7 +113,9 @@ namespace FuzzyMacroLauncher
     {
         const string MacroRepo = "https://github.com/Fuzzy-Team/Fuzzy-Macro";
         const string ReleasesApi = "https://api.github.com/repos/Fuzzy-Team/Fuzzy-Macro/releases?per_page=100";
-        const string LauncherReleaseApi = "https://api.github.com/repos/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/latest";
+        // The launcher's own releases are read from github.com, which has no hourly limit like the API does.
+        const string LauncherLatestPage = "https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/latest";
+        const string LauncherDownloadUrl = "https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/download";
         const string ManifestUrl = "https://raw.githubusercontent.com/Fuzzy-Team/Fuzzy-Macro-Launcher/main/runtimes.json";
         public const string Platform = "windows-x64";
 
@@ -335,6 +336,56 @@ namespace FuzzyMacroLauncher
             using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
             {
                 return reader.ReadToEnd();
+            }
+        }
+
+        // Where a page ends up after its redirects. releases/latest ends at the newest release's page.
+        static Uri FinalUrl(string url)
+        {
+            using (var response = Open(url)) return response.ResponseUri;
+        }
+
+        // GitHub's API answers an anonymous caller 60 times an hour. The last answer is kept with its ETag, which
+        // GitHub counts for nothing when nothing changed, and it's used when the limit or the connection stops a
+        // new one.
+        static string GetCachedText(string url, string cachePath)
+        {
+            var etagPath = cachePath + ".etag";
+            string cached = null, etag = null;
+            try
+            {
+                cached = File.ReadAllText(cachePath, Encoding.UTF8);
+                etag = File.ReadAllText(etagPath, Encoding.UTF8);
+            }
+            catch (IOException) { }
+            var request = (HttpWebRequest)WebRequest.Create(url);
+            request.UserAgent = "Fuzzy-Macro-Launcher";
+            request.Timeout = 30000;
+            request.ReadWriteTimeout = 60000;
+            if (cached != null && !string.IsNullOrEmpty(etag)) request.Headers[HttpRequestHeader.IfNoneMatch] = etag;
+            try
+            {
+                using (var response = (HttpWebResponse)request.GetResponse())
+                using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+                {
+                    var text = reader.ReadToEnd();
+                    var fresh = response.Headers[HttpResponseHeader.ETag];
+                    if (!string.IsNullOrEmpty(fresh))
+                    {
+                        File.WriteAllText(cachePath, text, Encoding.UTF8);
+                        File.WriteAllText(etagPath, fresh, Encoding.UTF8);
+                    }
+                    return text;
+                }
+            }
+            catch (WebException e)
+            {
+                // A 304 arrives as an exception here, and a limit or a lost connection isn't worth an error
+                // with an earlier answer on hand.
+                if (cached != null) return cached;
+                var response = e.Response as HttpWebResponse;
+                if (response != null) throw new LauncherException("The server answered with error " + (int)response.StatusCode + ".");
+                throw new LauncherException("Couldn't reach GitHub. Check your internet connection.");
             }
         }
 
@@ -815,25 +866,14 @@ namespace FuzzyMacroLauncher
         // A newer release of the launcher, or null when this one is the newest. This uses the network and blocks.
         public LauncherRelease CheckLauncher()
         {
-            var release = Json.DeserializeObject(GetText(LauncherReleaseApi)) as Dictionary<string, object>;
-            object tag, assets, body;
-            if (release == null || !release.TryGetValue("tag_name", out tag) || !(tag is string)) return null;
-            var version = ((string)tag).StartsWith("v") ? ((string)tag).Substring(1) : (string)tag;
+            var tag = FinalUrl(LauncherLatestPage).Segments.Last().TrimEnd('/');
+            var version = tag.StartsWith("v") ? tag.Substring(1) : tag;
             if (!Versions.IsVersion(version) || Versions.Compare(version, LauncherVersion) <= 0) return null;
-            if (!release.TryGetValue("assets", out assets) || !(assets is object[])) return null;
-            foreach (var asset in ((object[])assets).OfType<Dictionary<string, object>>())
+            return new LauncherRelease
             {
-                object name, url;
-                if (!asset.TryGetValue("name", out name) || !((name as string) ?? "").EndsWith("-Windows.zip")) continue;
-                if (!asset.TryGetValue("browser_download_url", out url) || !(url is string)) continue;
-                return new LauncherRelease
-                {
-                    Version = version,
-                    Url = (string)url,
-                    Notes = release.TryGetValue("body", out body) && body is string ? (string)body : "",
-                };
-            }
-            return null;
+                Version = version,
+                Url = LauncherDownloadUrl + "/" + tag + "/Fuzzy-Macro-Launcher-" + version + "-Windows.zip",
+            };
         }
 
         // Downloads the update and puts it in place of the running launcher. A running program can be renamed
@@ -932,7 +972,7 @@ namespace FuzzyMacroLauncher
         public List<Release> Releases()
         {
             var manifest = Manifest();
-            var list = Json.DeserializeObject(GetText(ReleasesApi)) as object[];
+            var list = Json.DeserializeObject(GetCachedText(ReleasesApi, Path.Combine(Root, "releases.json"))) as object[];
             if (list == null) throw new LauncherException("GitHub sent a list of versions the launcher couldn't read.");
             var releases = new List<Release>();
             foreach (var item in list.OfType<Dictionary<string, object>>())
