@@ -4,13 +4,10 @@ using System.Windows.Forms;
 
 namespace FuzzyMacroLauncher
 {
-    // What a message can show besides its text: something to scroll through, like a release's notes, and a
-    // checkbox, whose answer is left in Checked.
+    // What a message can show besides its text: something to scroll through, like a release's notes.
     class DialogOptions
     {
         public string Details;
-        public string CheckText;
-        public bool Checked;
     }
 
     static class Dialogs
@@ -54,12 +51,6 @@ namespace FuzzyMacroLauncher
                         Margin = new Padding(0, 0, 0, 16),
                         TabStop = false,
                     }, 0, row++);
-                }
-                if (options != null && !string.IsNullOrEmpty(options.CheckText))
-                {
-                    var check = new CheckBox { Text = options.CheckText, AutoSize = true, Checked = options.Checked, Margin = new Padding(0, 0, 0, 16) };
-                    check.CheckedChanged += (s, e) => options.Checked = check.Checked;
-                    layout.Controls.Add(check, 0, row++);
                 }
                 var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Anchor = AnchorStyles.Right, Margin = new Padding(0) };
                 FlatButton first = null, last = null;
