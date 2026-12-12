@@ -4,6 +4,7 @@
 #import "FMStyle.h"
 #import "FMPermissions.h"
 #import "FMSetupView.h"
+#import "FMProfilesView.h"
 #include <fcntl.h>
 #include <signal.h>
 
@@ -67,7 +68,9 @@ static NSView *FMNotes(NSString *notes) {
     // Permissions and the search for macros, over the instance's side of the window while it shows.
     FMSetupView *_setup;
     BOOL _scanning;
-    FMButton *_newButton, *_addButton, *_folderButton, *_moreButton;
+    // Profiles and how instances share them, over the instance's side of the window while it shows.
+    FMProfilesView *_profilesPage;
+    FMButton *_newButton, *_addButton, *_profilesButton, *_folderButton, *_moreButton;
     // Offered when a newer version than the instance's is out.
     FMButton *_updateButton;
     BOOL _checking;
@@ -171,8 +174,13 @@ static NSView *FMNotes(NSString *notes) {
     scroll.drawsBackground = NO;
     scroll.translatesAutoresizingMaskIntoConstraints = NO;
 
-    _newButton = [[FMButton alloc] initWithTitle:@"+  New Instance" style:FMButtonQuiet target:self action:@selector(newInstance:)];
-    _addButton = [[FMButton alloc] initWithTitle:@"Add Existing…" style:FMButtonQuiet target:self action:@selector(addExisting:)];
+    _newButton = [self iconButton:@"new" tip:@"New Instance" action:@selector(newInstance:)];
+    _addButton = [self iconButton:@"add" tip:@"Add an Existing Fuzzy Macro…" action:@selector(addExisting:)];
+    _profilesButton = [self iconButton:@"profiles" tip:@"Profiles" action:@selector(showProfiles:)];
+    NSStackView *sidebarTools = [NSStackView stackViewWithViews:@[_newButton, _addButton, _profilesButton]];
+    sidebarTools.distribution = NSStackViewDistributionFillEqually;
+    sidebarTools.spacing = 8;
+    sidebarTools.translatesAutoresizingMaskIntoConstraints = NO;
 
     _title = FMLabel(@"", 30, @"SemiBold", FMText);
     _subtitle = FMLabel(@"", 14, @"Regular", FMDim);
@@ -200,11 +208,10 @@ static NSView *FMNotes(NSString *notes) {
     // A few quick tools by the name. The rest are in the menu under More, and under a right click on the
     // instance in the sidebar.
     FMButton *change = [self iconButton:@"change" tip:@"Change Version" action:@selector(changeVersion:)];
-    FMButton *profiles = [self iconButton:@"profiles" tip:@"Profiles" action:@selector(profiles:)];
     _folderButton = [self iconButton:@"folder" tip:@"Open Folder" action:@selector(openFolder:)];
     _moreButton = [self iconButton:@"more" tip:@"More" action:@selector(showMore:)];
-    _actions = @[change, profiles];
-    NSStackView *tools = [NSStackView stackViewWithViews:@[change, profiles, _folderButton, _moreButton]];
+    _actions = @[change];
+    NSStackView *tools = [NSStackView stackViewWithViews:@[change, _folderButton, _moreButton]];
     tools.spacing = 6;
     tools.translatesAutoresizingMaskIntoConstraints = NO;
     // The menu for an instance in the sidebar.
@@ -267,7 +274,7 @@ static NSView *FMNotes(NSString *notes) {
 
     _instanceViews = @[_play, tools, logHeader, _logSearch, _errorsOnly, logTools, logPanel];
 
-    for (NSView *view in @[sidebar, divider, header, scroll, _newButton, _addButton, _launcherButton, _title, _subtitle,
+    for (NSView *view in @[sidebar, divider, header, scroll, sidebarTools, _launcherButton, _title, _subtitle,
                            _play, _updateButton, stateBox, tools, logHeader, _logSearch, _errorsOnly, logTools, logPanel]) {
         [content addSubview:view];
     }
@@ -276,6 +283,15 @@ static NSView *FMNotes(NSString *notes) {
     __weak FMWindowController *weakSelf = self;
     _setup.done = ^{ [weakSelf finishSetup]; };
     [content addSubview:_setup];
+    _profilesPage = [FMProfilesView new];
+    _profilesPage.hidden = YES;
+    _profilesPage.launcher = _launcher;
+    _profilesPage.done = ^{ [weakSelf hideProfiles]; };
+    _profilesPage.exportFrom = ^(FMInstance *instance) { [weakSelf exportProfiles:instance]; };
+    _profilesPage.importInto = ^(FMInstance *instance) { [weakSelf importProfiles:instance]; };
+    _profilesPage.deleteProfile = ^(NSString *name, FMInstance *instance) { [weakSelf deleteProfile:name from:instance]; };
+    _profilesPage.runningFolder = ^NSString *{ FMWindowController *me = weakSelf; return me ? me->_runningFolder : nil; };
+    [content addSubview:_profilesPage];
     _stateLeading = [stateBox.leadingAnchor constraintEqualToAnchor:_play.trailingAnchor constant:20];
     NSLayoutXAxisAnchor *left = divider.trailingAnchor;
     [NSLayoutConstraint activateConstraints:@[
@@ -283,6 +299,10 @@ static NSView *FMNotes(NSString *notes) {
         [_setup.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
         [_setup.leadingAnchor constraintEqualToAnchor:divider.trailingAnchor],
         [_setup.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
+        [_profilesPage.topAnchor constraintEqualToAnchor:content.topAnchor],
+        [_profilesPage.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
+        [_profilesPage.leadingAnchor constraintEqualToAnchor:divider.trailingAnchor],
+        [_profilesPage.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
         [sidebar.topAnchor constraintEqualToAnchor:content.topAnchor],
         [sidebar.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
         [sidebar.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
@@ -299,13 +319,11 @@ static NSView *FMNotes(NSString *notes) {
         [scroll.topAnchor constraintEqualToAnchor:header.bottomAnchor constant:10],
         [scroll.leadingAnchor constraintEqualToAnchor:sidebar.leadingAnchor],
         [scroll.trailingAnchor constraintEqualToAnchor:sidebar.trailingAnchor],
-        [scroll.bottomAnchor constraintEqualToAnchor:_newButton.topAnchor constant:-14],
-        [_newButton.leadingAnchor constraintEqualToAnchor:sidebar.leadingAnchor constant:16],
-        [_newButton.trailingAnchor constraintEqualToAnchor:sidebar.trailingAnchor constant:-16],
-        [_newButton.bottomAnchor constraintEqualToAnchor:_addButton.topAnchor constant:-8],
-        [_addButton.leadingAnchor constraintEqualToAnchor:_newButton.leadingAnchor],
-        [_addButton.trailingAnchor constraintEqualToAnchor:_newButton.trailingAnchor],
-        [_addButton.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-18],
+        [scroll.bottomAnchor constraintEqualToAnchor:sidebarTools.topAnchor constant:-14],
+        [sidebarTools.leadingAnchor constraintEqualToAnchor:sidebar.leadingAnchor constant:16],
+        [sidebarTools.trailingAnchor constraintEqualToAnchor:sidebar.trailingAnchor constant:-16],
+        [sidebarTools.heightAnchor constraintEqualToConstant:40],
+        [sidebarTools.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-18],
 
         // Who it is: the name and version, with the instance's quick tools beside them.
         [_title.topAnchor constraintEqualToAnchor:content.topAnchor constant:62],
@@ -417,7 +435,7 @@ static NSView *FMNotes(NSString *notes) {
         _subtitle.stringValue = version ? [@"Version " stringByAppendingString:version] : @"Files missing";
     }
     // Setup covers the instance, and the sidebar's buttons stay off until it's done.
-    BOOL ready = supported && instance && _setup.hidden;
+    BOOL ready = supported && instance && _setup.hidden && _profilesPage.hidden;
     for (NSView *view in _instanceViews) view.hidden = !ready;
     _play.title = running ? @"Close" : @"Launch";
     _play.running = running;
@@ -433,6 +451,8 @@ static NSView *FMNotes(NSString *notes) {
     if (update) _updateButton.title = [@"Update to " stringByAppendingString:update.tag];
     _updateButton.enabled = ready && !_busy && !running;
     _newButton.enabled = _addButton.enabled = supported && !_busy && _setup.hidden;
+    _profilesButton.enabled = supported && _setup.hidden;
+    _profilesPage.busy = _busy;
     [self showState];
     [self updateStatusItem];
 }
@@ -499,6 +519,7 @@ static NSView *FMNotes(NSString *notes) {
 
 - (void)setStatus:(NSString *)message {
     _notice = message;
+    if (!_profilesPage.hidden && message) _profilesPage.note = message;
     [self showState];
 }
 
@@ -672,6 +693,7 @@ static NSView *FMNotes(NSString *notes) {
 }
 
 - (void)showSetup:(id)sender {
+    _profilesPage.hidden = YES;
     _setup.hidden = NO;
     [_setup refreshPermissions];
     [self refresh];
@@ -702,6 +724,7 @@ static NSView *FMNotes(NSString *notes) {
 
 - (void)play:(id)sender {
     FMInstance *instance = [self selected];
+    if (!instance || !_profilesPage.hidden) return;
     if (_task && [_runningFolder isEqualToString:instance.folder]) return [self stop];
     // The macro won't start without its permissions, so Setup comes first.
     if (!_setup.ready) return [self showSetup:nil];
@@ -1051,7 +1074,7 @@ static NSView *FMNotes(NSString *notes) {
 }
 
 - (BOOL)syncingProfiles {
-    return [[_launcher settings][@"syncProfiles"] boolValue];
+    return _profilesPage.syncsAutomatically;
 }
 
 // Brings the instances' profiles together in the background, except the running one's.
@@ -1061,32 +1084,35 @@ static NSView *FMNotes(NSString *notes) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ [self->_launcher syncProfilesSkipping:running]; });
 }
 
-// Export, import, and keeping profiles the same across instances.
-- (void)profiles:(id)sender {
-    FMInstance *instance = [self selected];
+// The page where profiles are backed up, restored and shared between instances.
+- (void)showProfiles:(id)sender {
+    _profilesPage.note = nil;
+    [_profilesPage reload];
+    _profilesPage.hidden = NO;
+    [self refresh];
+}
+
+- (void)hideProfiles {
+    _profilesPage.hidden = YES;
+    [self refresh];
+    [self pollLog];
+}
+
+- (void)deleteProfile:(NSString *)name from:(FMInstance *)instance {
+    if (_task && [_runningFolder isEqualToString:instance.folder]) {
+        return [self alert:@"Close the macro first" info:[NSString stringWithFormat:@"“%@” is running, so its profiles are in use.", instance.name]];
+    }
     NSAlert *alert = FMAlert();
-    alert.messageText = [NSString stringWithFormat:@"Profiles of “%@”", instance.name];
-    alert.informativeText = @"Export saves this instance's profiles to a zip. Import adds the profiles in a zip, "
-                             "and a profile with the same name is replaced.\n\n"
-                             "Syncing keeps the newest copy of each profile in every instance. It works best when they run the same version.";
-    [alert addButtonWithTitle:@"Export Profiles"];
-    [alert addButtonWithTitle:@"Import Profiles"];
-    [alert addButtonWithTitle:@"Done"];
-    alert.buttons.lastObject.keyEquivalent = @"\033";
-    NSButton *sync = [NSButton checkboxWithTitle:@"Keep profiles in sync across instances" target:nil action:nil];
-    sync.state = [self syncingProfiles] ? NSControlStateValueOn : NSControlStateValueOff;
-    sync.frame = NSMakeRect(0, 0, 320, 18);
-    alert.accessoryView = sync;
+    alert.messageText = [NSString stringWithFormat:@"Delete “%@” from “%@”?", name, instance.name];
+    alert.informativeText = @"The profile moves to the Trash, and this instance stops sharing it. Other instances keep their copies.";
+    [alert addButtonWithTitle:@"Delete"];
+    [alert addButtonWithTitle:@"Cancel"];
     [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
-        BOOL on = sync.state == NSControlStateValueOn;
-        if (on != [self syncingProfiles]) {
-            NSMutableDictionary *settings = [self->_launcher settings];
-            settings[@"syncProfiles"] = @(on);
-            [self->_launcher saveSettings:settings];
-            [self syncProfiles];
-        }
-        if (response == NSAlertFirstButtonReturn) [self exportProfiles:instance];
-        else if (response == NSAlertSecondButtonReturn) [self importProfiles:instance];
+        if (response != NSAlertFirstButtonReturn) return;
+        NSError *error = nil;
+        if (![self->_launcher deleteProfile:name from:instance error:&error]) return [self alert:@"Couldn't delete the profile" info:error.localizedDescription];
+        self->_profilesPage.note = [NSString stringWithFormat:@"Deleted “%@” from “%@”.", name, instance.name];
+        [self->_profilesPage reload];
     }];
 }
 
@@ -1152,7 +1178,9 @@ static NSView *FMNotes(NSString *notes) {
         [[NSFileManager defaultManager] removeItemAtPath:unpacked error:nil];
         return ok;
     } done:^(BOOL ok) {
-        if (ok) [self setStatus:count == 1 ? @"Imported 1 profile." : [NSString stringWithFormat:@"Imported %lu profiles.", (unsigned long)count]];
+        if (!ok) return;
+        [self setStatus:count == 1 ? @"Imported 1 profile." : [NSString stringWithFormat:@"Imported %lu profiles.", (unsigned long)count]];
+        [self->_profilesPage reload];
     }];
 }
 
@@ -1228,7 +1256,7 @@ static NSView *FMNotes(NSString *notes) {
     BOOL ready = _launcher.platform && [self selected] && _setup.hidden && !_busy;
     if (action == @selector(openFolder:) || action == @selector(healthCheck:)) return ready;
     // The rest change the instance, so they wait for its macro to close.
-    if (action == @selector(profiles:) || action == @selector(duplicate:) || action == @selector(changeVersion:) ||
+    if (action == @selector(duplicate:) || action == @selector(changeVersion:) ||
         action == @selector(repair:) || action == @selector(rename:) || action == @selector(delete:)) return ready && ![self selectedRuns];
     return YES;
 }
@@ -1251,7 +1279,6 @@ static NSView *FMNotes(NSString *notes) {
         [menu addItemWithTitle:title action:action keyEquivalent:@""].target = self;
     };
     add(@"Open Folder", @selector(openFolder:));
-    add(@"Profiles…", @selector(profiles:));
     add(@"Health Check…", @selector(healthCheck:));
     [menu addItem:[NSMenuItem separatorItem]];
     add(@"Change Version…", @selector(changeVersion:));

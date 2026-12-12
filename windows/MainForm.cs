@@ -22,7 +22,9 @@ namespace FuzzyMacroLauncher
         // Offered when a newer version than the instance's is out.
         bool checking;
         readonly InstanceList list;
-        readonly FlatButton newButton, addButton;
+        readonly FlatButton newButton, addButton, profilesButton;
+        // Profiles and how instances share them, over the instance's side of the window while it shows.
+        readonly ProfilesPage profilesPage;
         readonly FlatButton play;
         readonly FlatButton updateButton;
         readonly FlatButton openFolder, moreButton;
@@ -101,8 +103,21 @@ namespace FuzzyMacroLauncher
             };
             list.DrawItem += DrawInstance;
             list.SelectedIndexChanged += (s, e) => SelectionChanged();
-            newButton = new FlatButton("+  New Instance", ButtonKind.Quiet) { Dock = DockStyle.Bottom, Height = 42 };
+            newButton = new FlatButton("", ButtonKind.Quiet) { Glyph = "\uE710", Dock = DockStyle.Fill, Margin = new Padding(0, 0, 8, 0) };
             newButton.Click += (s, e) => NewInstance();
+            addButton = new FlatButton("", ButtonKind.Quiet) { Glyph = "\uE896", Dock = DockStyle.Fill, Margin = new Padding(0, 0, 8, 0) };
+            addButton.Click += (s, e) => AddExisting();
+            profilesButton = new FlatButton("", ButtonKind.Quiet) { Glyph = "\uE77B", Dock = DockStyle.Fill, Margin = new Padding(0) };
+            profilesButton.Click += (s, e) => ShowProfiles();
+            tips.SetToolTip(newButton, "New Instance");
+            tips.SetToolTip(addButton, "Add an Existing Fuzzy Macro…");
+            tips.SetToolTip(profilesButton, "Profiles");
+            var sidebarTools = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 40, ColumnCount = 3, RowCount = 1 };
+            for (int i = 0; i < 3; i++) sidebarTools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 3));
+            sidebarTools.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            sidebarTools.Controls.Add(newButton, 0, 0);
+            sidebarTools.Controls.Add(addButton, 1, 0);
+            sidebarTools.Controls.Add(profilesButton, 2, 0);
             var heading = new Label
             {
                 Text = "Instances",
@@ -112,13 +127,9 @@ namespace FuzzyMacroLauncher
                 Padding = new Padding(8, 0, 0, 8),
             };
             var sidebar = new Panel { Dock = DockStyle.Left, Width = 250, BackColor = Theme.Surface, Padding = new Padding(12, 14, 12, 16) };
-            addButton = new FlatButton("Add Existing…", ButtonKind.Quiet) { Dock = DockStyle.Bottom, Height = 42 };
-            addButton.Click += (s, e) => AddExisting();
             sidebar.Controls.Add(list);
             sidebar.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 14, BackColor = Theme.Surface });
-            sidebar.Controls.Add(newButton);
-            sidebar.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 8, BackColor = Theme.Surface });
-            sidebar.Controls.Add(addButton);
+            sidebar.Controls.Add(sidebarTools);
             // The heading, with the launcher's update at its right when there is one.
             launcherButton = new FlatButton("Update Launcher", ButtonKind.Primary) { Size = new Size(124, 28), Location = new Point(0, 10) };
             launcherButton.Font = Theme.Type("SemiBold", 9.5f);
@@ -143,18 +154,16 @@ namespace FuzzyMacroLauncher
                 TextAlign = ContentAlignment.MiddleLeft,
                 AutoEllipsis = true,
             };
-            var toolHolder = new Panel { Dock = DockStyle.Right, Width = 176 };
-            actions.Add(AddIcon(toolHolder, 0, "", "Change Version…", ChangeVersion));
-            actions.Add(AddIcon(toolHolder, 1, "", "Profiles…", Profiles));
-            openFolder = AddIcon(toolHolder, 2, "", "Open Folder", () => Process.Start("explorer.exe", "\"" + Selected.MacroPath + "\""));
-            moreButton = AddIcon(toolHolder, 3, "", "More", null);
+            var toolHolder = new Panel { Dock = DockStyle.Right, Width = 132 };
+            actions.Add(AddIcon(toolHolder, 0, "\uE8AB", "Change Version…", ChangeVersion));
+            openFolder = AddIcon(toolHolder, 1, "\uE8B7", "Open Folder", () => Process.Start("explorer.exe", "\"" + Selected.MacroPath + "\""));
+            moreButton = AddIcon(toolHolder, 2, "\uE712", "More", null);
             moreButton.Click += (s, e) => instanceMenu.Show(moreButton, new Point(moreButton.Width - instanceMenu.PreferredSize.Width, moreButton.Height + 2));
             var titleRow = new Panel { Dock = DockStyle.Top, Height = 52 };
             titleRow.Controls.Add(title);
             titleRow.Controls.Add(toolHolder);
 
             AddMenuItem("Open Folder", () => Process.Start("explorer.exe", "\"" + Selected.MacroPath + "\""), false);
-            AddMenuItem("Profiles…", Profiles, true);
             AddMenuItem("Health Check…", HealthCheck, false);
             instanceMenu.Items.Add(new ToolStripSeparator());
             AddMenuItem("Change Version…", ChangeVersion, true);
@@ -220,10 +229,10 @@ namespace FuzzyMacroLauncher
             // Its log, filling the rest. Above it: the search and errors-only, then copy, save, export and clear.
             var logLabel = new Label { Text = "Log", AutoSize = true, ForeColor = Theme.Dim, Font = Theme.Type("Medium", 9), Anchor = AnchorStyles.Left };
             var logTools = new Panel { Width = 4 * 38 + 3 * 6, Height = 30, Margin = new Padding(0), Anchor = AnchorStyles.Right };
-            copyButton = AddLogIcon(logTools, 0, "", "Copy Log", ButtonKind.Quiet, CopyLog);
-            AddLogIcon(logTools, 1, "", "Save Log…", ButtonKind.Quiet, SaveLog);
-            AddLogIcon(logTools, 2, "", "Export Debug…", ButtonKind.Quiet, ExportDebug);
-            AddLogIcon(logTools, 3, "", "Clear Log", ButtonKind.Danger, ClearLog);
+            copyButton = AddLogIcon(logTools, 0, "\uE8C8", "Copy Log", ButtonKind.Quiet, CopyLog);
+            AddLogIcon(logTools, 1, "\uE74E", "Save Log…", ButtonKind.Quiet, SaveLog);
+            AddLogIcon(logTools, 2, "\uEBE8", "Export Debug…", ButtonKind.Quiet, ExportDebug);
+            AddLogIcon(logTools, 3, "\uE74D", "Clear Log", ButtonKind.Danger, ClearLog);
             logSearch = new TextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(16, 0, 12, 0) };
             logSearch.HandleCreated += (s, e) => SendMessage(logSearch.Handle, 0x1501, (IntPtr)1, "Search the log");
             logSearch.TextChanged += (s, e) => ShowLog();
@@ -264,7 +273,14 @@ namespace FuzzyMacroLauncher
             main.Controls.Add(playRow);
             main.Controls.Add(subtitleRow);
             main.Controls.Add(titleRow);
+            profilesPage = new ProfilesPage(launcher);
+            profilesPage.Done = HideProfiles;
+            profilesPage.ExportFrom = ExportProfiles;
+            profilesPage.ImportInto = ImportProfiles;
+            profilesPage.DeleteProfile = DeleteProfileFrom;
+            profilesPage.RunningFolder = () => runningFolder;
             Controls.Add(main);
+            Controls.Add(profilesPage);
             Controls.Add(divider);
             Controls.Add(sidebar);
             main.BringToFront();
@@ -412,6 +428,7 @@ namespace FuzzyMacroLauncher
             if (update != null) updateButton.Text = "Update to " + update.Tag;
             updateButton.Enabled = ready && !busy && !isRunning;
             newButton.Enabled = addButton.Enabled = !busy;
+            profilesPage.Busy = busy;
             list.Enabled = !busy;
             list.Invalidate();
             LayoutSubtitle();
@@ -528,6 +545,7 @@ namespace FuzzyMacroLauncher
         void SetStatus(string message)
         {
             notice = message;
+            if (profilesPage.Visible && message != null) profilesPage.Note = message;
             ShowState();
         }
 
@@ -1093,11 +1111,7 @@ namespace FuzzyMacroLauncher
 
         bool SyncingProfiles
         {
-            get
-            {
-                object on;
-                return launcher.Settings().TryGetValue("syncProfiles", out on) && on is bool && (bool)on;
-            }
+            get { return profilesPage.SyncsAutomatically; }
         }
 
         // Brings the instances' profiles together in the background, except the running one's.
@@ -1114,24 +1128,38 @@ namespace FuzzyMacroLauncher
             thread.Start();
         }
 
-        // Export, import, and keeping profiles the same across instances.
-        void Profiles()
+        // The page where profiles are backed up, restored and shared between instances.
+        void ShowProfiles()
         {
-            var instance = Selected;
-            var options = new DialogOptions { CheckText = "Keep profiles in sync across instances", Checked = SyncingProfiles };
-            var choice = Dialogs.Choose(this, "Profiles of “" + instance.Name + "”",
-                "Export saves this instance's profiles to a zip. Import adds the profiles in a zip, and a profile with the same name is replaced.\n\n"
-                + "Syncing keeps the newest copy of each profile in every instance. It works best when they run the same version.",
-                options, "Export Profiles", "Import Profiles", "Done");
-            if (options.Checked != SyncingProfiles)
+            profilesPage.Note = null;
+            profilesPage.Reload();
+            profilesPage.BringToFront();
+            profilesPage.Visible = true;
+        }
+
+        void HideProfiles()
+        {
+            profilesPage.Visible = false;
+        }
+
+        void DeleteProfileFrom(string name, Instance instance)
+        {
+            if (running != null && runningFolder == instance.Folder)
             {
-                var settings = launcher.Settings();
-                settings["syncProfiles"] = options.Checked;
-                launcher.SaveSettings(settings);
-                SyncProfiles();
+                Dialogs.Choose(this, "Close the macro first", "“" + instance.Name + "” is running, so its profiles are in use.", "OK");
+                return;
             }
-            if (choice == 0) ExportProfiles(instance);
-            else if (choice == 1) ImportProfiles(instance);
+            var choice = Dialogs.Choose(this, "Delete “" + name + "” from “" + instance.Name + "”?",
+                "The profile moves to the Recycle Bin, and this instance stops sharing it. Other instances keep their copies.", "Delete", "Cancel");
+            if (choice != 0) return;
+            try { launcher.DeleteProfile(name, instance); }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                Dialogs.Choose(this, "Couldn't delete the profile", e.Message, "OK");
+                return;
+            }
+            profilesPage.Note = "Deleted “" + name + "” from “" + instance.Name + "”.";
+            profilesPage.Reload();
         }
 
         void ExportProfiles(Instance instance)
@@ -1194,7 +1222,9 @@ namespace FuzzyMacroLauncher
                 finally { Directory.Delete(unpacked, true); }
             }, ok =>
             {
-                if (ok) SetStatus(count == 1 ? "Imported 1 profile." : "Imported " + count + " profiles.");
+                if (!ok) return;
+                SetStatus(count == 1 ? "Imported 1 profile." : "Imported " + count + " profiles.");
+                profilesPage.Reload();
             });
         }
 
@@ -1263,12 +1293,12 @@ namespace FuzzyMacroLauncher
                 MessageBox.Show(this, e.Message, "Couldn't copy the log", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
-            copyButton.Glyph = "";
+            copyButton.Glyph = "\uE73E";
             var timer = new System.Windows.Forms.Timer { Interval = 1500 };
             timer.Tick += (s, e) =>
             {
                 timer.Dispose();
-                copyButton.Glyph = "";
+                copyButton.Glyph = "\uE8C8";
             };
             timer.Start();
         }

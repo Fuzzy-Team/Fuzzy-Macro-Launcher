@@ -92,6 +92,13 @@ static NSImage *FMIconImage(NSString *name, NSColor *color) {
             FMStroke(FMLines(4, 12.5, 4.8, 2.5, 11.2, 2.5, 12, 12.5));
             FMStroke(FMLines(6.5, 5, 6.5, 10));
             FMStroke(FMLines(9.5, 5, 9.5, 10));
+        } else if ([name isEqualToString:@"new"]) {
+            FMStroke(FMLines(8, 2.5, 8, 13.5));
+            FMStroke(FMLines(2.5, 8, 13.5, 8));
+        } else if ([name isEqualToString:@"add"]) {
+            FMStroke(FMLines(2.5, 9, 2.5, 2.5, 13.5, 2.5, 13.5, 9));
+            FMStroke(FMLines(8, 13.5, 8, 6));
+            FMStroke(FMLines(5, 8.5, 8, 5.5, 11, 8.5));
         } else if ([name isEqualToString:@"check"]) {
             FMStroke(FMLines(3, 8.5, 6.5, 5, 13, 11.5));
         }

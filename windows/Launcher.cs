@@ -608,11 +608,22 @@ namespace FuzzyMacroLauncher
         }
 
         // A profile is a folder with its settings in it.
+        static List<string> NamesIn(string root)
+        {
+            if (!Directory.Exists(root)) return new List<string>();
+            return Directory.GetDirectories(root).Select(Path.GetFileName)
+                .Where(name => !name.StartsWith(".") && (File.Exists(Path.Combine(root, name, "settings.txt"))
+                                                        || File.Exists(Path.Combine(root, name, "generalsettings.txt")))).ToList();
+        }
+
         public List<string> ProfileNames(string unpacked)
         {
-            return Directory.GetDirectories(ProfileRoot(unpacked)).Select(Path.GetFileName)
-                .Where(name => !name.StartsWith(".") && (File.Exists(Path.Combine(ProfileRoot(unpacked), name, "settings.txt"))
-                                                        || File.Exists(Path.Combine(ProfileRoot(unpacked), name, "generalsettings.txt")))).ToList();
+            return NamesIn(ProfileRoot(unpacked));
+        }
+
+        public List<string> ProfileNamesFor(Instance instance)
+        {
+            return NamesIn(ProfilesPath(instance));
         }
 
         public bool HasProfile(Instance instance, string name)
@@ -638,50 +649,110 @@ namespace FuzzyMacroLauncher
 
         static readonly object SyncLock = new object();
 
-        // Makes every instance's profile files the newest copy found in any of them, leaving out the instance in
-        // skipFolder, which is running.
-        public void SyncProfiles(string skipFolder)
+        // Which instances share each profile, and how: profileLinks in the settings maps a profile's name to
+        // a dictionary of instance folder to "both", "send" or "receive". An instance that isn't there doesn't
+        // share it. Returns null when it doesn't.
+        public string SyncMode(string profile, Instance instance)
+        {
+            object links, modes, mode = null;
+            if (Settings().TryGetValue("profileLinks", out links))
+            {
+                var all = links as Dictionary<string, object>;
+                if (all != null && all.TryGetValue(profile, out modes))
+                {
+                    var forProfile = modes as Dictionary<string, object>;
+                    if (forProfile != null) forProfile.TryGetValue(instance.Folder, out mode);
+                }
+            }
+            return mode as string;
+        }
+
+        // Pass null to stop sharing the profile from this instance.
+        public void SetSyncMode(string profile, Instance instance, string mode)
         {
             lock (SyncLock)
             {
-                var targets = Instances().Where(i => Directory.Exists(i.MacroPath)).ToList();
-                // The newest copy of each profile file, and the profiles folder it's in.
-                var newest = new Dictionary<string, KeyValuePair<DateTime, string>>();
-                foreach (var instance in targets)
+                var settings = Settings();
+                object value;
+                var links = settings.TryGetValue("profileLinks", out value) ? value as Dictionary<string, object> : null;
+                if (links == null) links = new Dictionary<string, object>();
+                var modes = links.TryGetValue(profile, out value) ? value as Dictionary<string, object> : null;
+                if (modes == null) modes = new Dictionary<string, object>();
+                if (mode != null) modes[instance.Folder] = mode;
+                else modes.Remove(instance.Folder);
+                if (modes.Count > 0) links[profile] = modes;
+                else links.Remove(profile);
+                settings["profileLinks"] = links;
+                SaveSettings(settings);
+            }
+        }
+
+        // Moves the profile to the Recycle Bin and stops sharing it from this instance.
+        public void DeleteProfile(string name, Instance instance)
+        {
+            RecycleFolder(Path.Combine(ProfilesPath(instance), name));
+            SetSyncMode(name, instance, null);
+        }
+
+        // For each shared profile, the newest copy of each of its files among the instances that send it goes
+        // to the ones that receive it, leaving out the instance in skipFolder, which is running. A file is only
+        // replaced by a newer one, and nothing is deleted. Returns how many profiles changed.
+        public int SyncProfiles(string skipFolder)
+        {
+            lock (SyncLock)
+            {
+                object value;
+                var links = Settings().TryGetValue("profileLinks", out value) ? value as Dictionary<string, object> : null;
+                if (links == null) return 0;
+                var byFolder = Instances().Where(i => Directory.Exists(i.MacroPath)).ToDictionary(i => i.Folder);
+                var changed = new HashSet<string>();
+                foreach (var link in links)
                 {
-                    var root = ProfilesPath(instance);
-                    if (!Directory.Exists(root)) continue;
-                    foreach (var relative in ListFiles(root))
+                    var modes = link.Value as Dictionary<string, object>;
+                    if (modes == null) continue;
+                    // The newest copy of each file among the instances that send it, and the folder it's in.
+                    var newest = new Dictionary<string, KeyValuePair<DateTime, string>>();
+                    foreach (var mode in modes)
                     {
-                        var date = File.GetLastWriteTimeUtc(Path.Combine(root, relative.Replace('/', '\\')));
-                        KeyValuePair<DateTime, string> best;
-                        if (!newest.TryGetValue(relative, out best) || date > best.Key) newest[relative] = new KeyValuePair<DateTime, string>(date, root);
-                    }
-                }
-                foreach (var instance in targets)
-                {
-                    if (instance.Folder == skipFolder) continue;
-                    var root = ProfilesPath(instance);
-                    foreach (var entry in newest)
-                    {
-                        if (entry.Value.Value == root) continue;
-                        var target = Path.Combine(root, entry.Key.Replace('/', '\\'));
-                        var exists = File.Exists(target);
-                        if (exists && (entry.Value.Key - File.GetLastWriteTimeUtc(target)).TotalSeconds <= 1) continue;
-                        // Copied beside it first, so a copy that fails leaves the profile as it was.
-                        var temporary = target + ".sync";
-                        try
+                        Instance instance;
+                        if (!byFolder.TryGetValue(mode.Key, out instance) || (mode.Value as string) == "receive") continue;
+                        var root = Path.Combine(ProfilesPath(instance), link.Key);
+                        if (!Directory.Exists(root)) continue;
+                        foreach (var relative in ListFiles(root))
                         {
-                            Directory.CreateDirectory(Path.GetDirectoryName(target));
-                            File.Copy(Path.Combine(entry.Value.Value, entry.Key.Replace('/', '\\')), temporary, true);
-                            File.SetLastWriteTimeUtc(temporary, entry.Value.Key);
-                            if (exists) File.Replace(temporary, target, null);
-                            else File.Move(temporary, target);
+                            var date = File.GetLastWriteTimeUtc(Path.Combine(root, relative.Replace('/', '\\')));
+                            KeyValuePair<DateTime, string> best;
+                            if (!newest.TryGetValue(relative, out best) || date > best.Key) newest[relative] = new KeyValuePair<DateTime, string>(date, root);
                         }
-                        catch (IOException) { }
-                        catch (UnauthorizedAccessException) { }
+                    }
+                    foreach (var mode in modes)
+                    {
+                        Instance instance;
+                        if (!byFolder.TryGetValue(mode.Key, out instance) || (mode.Value as string) == "send" || instance.Folder == skipFolder) continue;
+                        var root = Path.Combine(ProfilesPath(instance), link.Key);
+                        foreach (var entry in newest)
+                        {
+                            if (entry.Value.Value == root) continue;
+                            var target = Path.Combine(root, entry.Key.Replace('/', '\\'));
+                            var exists = File.Exists(target);
+                            if (exists && (entry.Value.Key - File.GetLastWriteTimeUtc(target)).TotalSeconds <= 1) continue;
+                            // Copied beside it first, so a copy that fails leaves the profile as it was.
+                            var temporary = target + ".sync";
+                            try
+                            {
+                                Directory.CreateDirectory(Path.GetDirectoryName(target));
+                                File.Copy(Path.Combine(entry.Value.Value, entry.Key.Replace('/', '\\')), temporary, true);
+                                File.SetLastWriteTimeUtc(temporary, entry.Value.Key);
+                                if (exists) File.Replace(temporary, target, null);
+                                else File.Move(temporary, target);
+                                changed.Add(link.Key);
+                            }
+                            catch (IOException) { }
+                            catch (UnauthorizedAccessException) { }
+                        }
                     }
                 }
+                return changed.Count;
             }
         }
 

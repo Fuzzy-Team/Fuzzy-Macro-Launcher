@@ -28,6 +28,9 @@
     _intro = FMLabel(@"", 14, @"Regular", FMDim);
     _intro.lineBreakMode = NSLineBreakByWordWrapping;
     _intro.maximumNumberOfLines = 0;
+    // Until the page is laid out the text has no width to wrap to, and on one line it would stretch the window.
+    _intro.preferredMaxLayoutWidth = 400;
+    [_intro setContentCompressionResistancePriority:250 forOrientation:NSLayoutConstraintOrientationHorizontal];
 
     NSView *panel = FMPanel(FMSurface);
     panel.layer.cornerRadius = 8;
@@ -50,6 +53,8 @@
         NSTextField *detail = FMLabel(permission.detail, 12, @"Regular", FMDim);
         detail.lineBreakMode = NSLineBreakByWordWrapping;
         detail.maximumNumberOfLines = 0;
+        detail.preferredMaxLayoutWidth = 300;
+        [detail setContentCompressionResistancePriority:250 forOrientation:NSLayoutConstraintOrientationHorizontal];
         FMButton *button = [[FMButton alloc] initWithTitle:@"Allow" style:FMButtonQuiet target:self action:@selector(allow:)];
         button.compact = YES;
         button.tag = (NSInteger)i;
@@ -95,6 +100,7 @@
     _scanHeader = FMLabel(@"Your macros", 12, @"Medium", FMDim);
     _scanBar = [FMProgressBar new];
     _scanMessage = FMLabel(@"", 13, @"Regular", FMText);
+    [_scanMessage setContentCompressionResistancePriority:250 forOrientation:NSLayoutConstraintOrientationHorizontal];
     _doneButton = [[FMButton alloc] initWithTitle:@"Done" style:FMButtonPrimary target:self action:@selector(finish:)];
     _scanHeader.hidden = _scanBar.hidden = _scanMessage.hidden = YES;
 

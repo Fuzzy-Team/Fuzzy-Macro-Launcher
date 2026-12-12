@@ -73,9 +73,17 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 - (BOOL)instance:(FMInstance *)instance hasProfileNamed:(NSString *)name;
 // Adds the unpacked profiles to the instance. Profiles it already has move to the Trash first.
 - (BOOL)importProfilesFrom:(NSString *)unpacked into:(FMInstance *)instance error:(NSError **)error;
-// Makes every instance's profile files the newest copy found in any of them, leaving out the instance in
-// skipFolder, which is running.
-- (void)syncProfilesSkipping:(NSString *)skipFolder;
+// The names of the instance's profiles.
+- (NSArray<NSString *> *)profileNamesFor:(FMInstance *)instance;
+// How the instance shares a profile with the others: "both", "send" (its changes go out, others' don't come
+// in) or "receive". nil when it doesn't share it. Pass nil to setSyncMode to stop sharing.
+- (NSString *)syncModeOf:(NSString *)profile in:(FMInstance *)instance;
+- (void)setSyncMode:(NSString *)mode ofProfile:(NSString *)profile in:(FMInstance *)instance;
+// Moves the profile to the Trash and stops sharing it from this instance.
+- (BOOL)deleteProfile:(NSString *)name from:(FMInstance *)instance error:(NSError **)error;
+// Carries each shared profile's newest files to the instances that receive it, leaving out the instance in
+// skipFolder, which is running. Returns how many profiles changed.
+- (NSUInteger)syncProfilesSkipping:(NSString *)skipFolder;
 
 // What's working and what isn't, for the instance: dictionaries with name, ok and detail. This runs tools,
 // so call it off the main thread.

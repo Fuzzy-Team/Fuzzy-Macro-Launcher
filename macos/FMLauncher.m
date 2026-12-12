@@ -570,9 +570,8 @@ static NSString *FMProfileRoot(NSString *unpacked) {
 }
 
 // A profile is a folder with its settings in it.
-- (NSArray<NSString *> *)profileNamesIn:(NSString *)unpacked {
+static NSArray<NSString *> *FMProfileNames(NSString *root) {
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *root = FMProfileRoot(unpacked);
     NSMutableArray *names = [NSMutableArray array];
     for (NSString *name in [fm contentsOfDirectoryAtPath:root error:nil]) {
         NSString *path = [root stringByAppendingPathComponent:name];
@@ -582,6 +581,14 @@ static NSString *FMProfileRoot(NSString *unpacked) {
         }
     }
     return names;
+}
+
+- (NSArray<NSString *> *)profileNamesIn:(NSString *)unpacked {
+    return FMProfileNames(FMProfileRoot(unpacked));
+}
+
+- (NSArray<NSString *> *)profileNamesFor:(FMInstance *)instance {
+    return FMProfileNames(FMProfilesPath(instance));
 }
 
 - (BOOL)instance:(FMInstance *)instance hasProfileNamed:(NSString *)name {
@@ -605,45 +612,82 @@ static NSString *FMProfileRoot(NSString *unpacked) {
     return YES;
 }
 
-- (void)syncProfilesSkipping:(NSString *)skipFolder {
+// Which instances share each profile, and how: profileLinks in the settings maps a profile's name to a
+// dictionary of instance folder to "both", "send" or "receive". An instance that isn't there doesn't share it.
+- (NSString *)syncModeOf:(NSString *)profile in:(FMInstance *)instance {
+    NSDictionary *links = [self settings][@"profileLinks"];
+    NSDictionary *modes = [links isKindOfClass:[NSDictionary class]] ? links[profile] : nil;
+    NSString *mode = [modes isKindOfClass:[NSDictionary class]] ? modes[instance.folder] : nil;
+    return [mode isKindOfClass:[NSString class]] ? mode : nil;
+}
+
+- (void)setSyncMode:(NSString *)mode ofProfile:(NSString *)profile in:(FMInstance *)instance {
+  @synchronized (self) {
+    NSMutableDictionary *settings = [self settings];
+    NSMutableDictionary *links = [settings[@"profileLinks"] isKindOfClass:[NSDictionary class]] ? [settings[@"profileLinks"] mutableCopy] : [NSMutableDictionary dictionary];
+    NSMutableDictionary *modes = [links[profile] isKindOfClass:[NSDictionary class]] ? [links[profile] mutableCopy] : [NSMutableDictionary dictionary];
+    if (mode) modes[instance.folder] = mode; else [modes removeObjectForKey:instance.folder];
+    if (modes.count) links[profile] = modes; else [links removeObjectForKey:profile];
+    settings[@"profileLinks"] = links;
+    [self saveSettings:settings];
+  }
+}
+
+- (BOOL)deleteProfile:(NSString *)name from:(FMInstance *)instance error:(NSError **)error {
+    NSURL *folder = [NSURL fileURLWithPath:[FMProfilesPath(instance) stringByAppendingPathComponent:name]];
+    if (![[NSFileManager defaultManager] trashItemAtURL:folder resultingItemURL:nil error:error]) return NO;
+    [self setSyncMode:nil ofProfile:name in:instance];
+    return YES;
+}
+
+// For each shared profile, the newest copy of each of its files among the instances that send it goes to
+// the ones that receive it. A file is only replaced by a newer one, and nothing is deleted. Returns how many
+// profiles changed.
+- (NSUInteger)syncProfilesSkipping:(NSString *)skipFolder {
   @synchronized (self) {
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSMutableArray<FMInstance *> *targets = [NSMutableArray array];
+    NSDictionary *links = [self settings][@"profileLinks"];
+    if (![links isKindOfClass:[NSDictionary class]]) return 0;
+    NSMutableDictionary<NSString *, FMInstance *> *byFolder = [NSMutableDictionary dictionary];
     for (FMInstance *instance in [self instances]) {
-        if ([fm fileExistsAtPath:instance.macroPath]) [targets addObject:instance];
+        if ([fm fileExistsAtPath:instance.macroPath]) byFolder[instance.folder] = instance;
     }
-    // The newest copy of each profile file, and the profiles folder it's in.
-    NSMutableDictionary<NSString *, NSDictionary *> *newest = [NSMutableDictionary dictionary];
-    for (FMInstance *instance in targets) {
-        NSString *root = FMProfilesPath(instance);
-        for (NSString *relative in FMListFiles(root)) {
-            NSDate *date = [fm attributesOfItemAtPath:[root stringByAppendingPathComponent:relative] error:nil][NSFileModificationDate];
-            NSDictionary *best = newest[relative];
-            if (date && (!best || [date compare:best[@"date"]] == NSOrderedDescending)) newest[relative] = @{@"date": date, @"root": root};
+    NSMutableSet<NSString *> *changed = [NSMutableSet set];
+    for (NSString *name in links) {
+        NSDictionary *modes = links[name];
+        if (![modes isKindOfClass:[NSDictionary class]]) continue;
+        NSMutableDictionary<NSString *, NSDictionary *> *newest = [NSMutableDictionary dictionary];
+        for (NSString *folder in modes) {
+            if (!byFolder[folder] || [modes[folder] isEqual:@"receive"]) continue;
+            NSString *root = [FMProfilesPath(byFolder[folder]) stringByAppendingPathComponent:name];
+            for (NSString *relative in FMListFiles(root)) {
+                NSDate *date = [fm attributesOfItemAtPath:[root stringByAppendingPathComponent:relative] error:nil][NSFileModificationDate];
+                NSDictionary *best = newest[relative];
+                if (date && (!best || [date compare:best[@"date"]] == NSOrderedDescending)) newest[relative] = @{@"date": date, @"root": root};
+            }
+        }
+        for (NSString *folder in modes) {
+            if (!byFolder[folder] || [modes[folder] isEqual:@"send"] || [folder isEqualToString:skipFolder]) continue;
+            NSString *root = [FMProfilesPath(byFolder[folder]) stringByAppendingPathComponent:name];
+            [newest enumerateKeysAndObjectsUsingBlock:^(NSString *relative, NSDictionary *best, BOOL *stop) {
+                if ([best[@"root"] isEqualToString:root]) return;
+                NSString *target = [root stringByAppendingPathComponent:relative];
+                NSDate *have = [fm attributesOfItemAtPath:target error:nil][NSFileModificationDate];
+                if (have && [best[@"date"] timeIntervalSinceDate:have] <= 1) return;
+                // Copied beside it first, so a copy that fails leaves the profile as it was.
+                NSString *temporary = [target stringByAppendingString:@".sync"];
+                [fm createDirectoryAtPath:target.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+                [fm removeItemAtPath:temporary error:nil];
+                if (![fm copyItemAtPath:[best[@"root"] stringByAppendingPathComponent:relative] toPath:temporary error:nil]) return;
+                [fm setAttributes:@{NSFileModificationDate: best[@"date"]} ofItemAtPath:temporary error:nil];
+                BOOL done = have ? [fm replaceItemAtURL:[NSURL fileURLWithPath:target] withItemAtURL:[NSURL fileURLWithPath:temporary]
+                                         backupItemName:nil options:0 resultingItemURL:nil error:nil]
+                                 : [fm moveItemAtPath:temporary toPath:target error:nil];
+                if (done) [changed addObject:name];
+            }];
         }
     }
-    for (FMInstance *instance in targets) {
-        if ([instance.folder isEqualToString:skipFolder]) continue;
-        NSString *root = FMProfilesPath(instance);
-        [newest enumerateKeysAndObjectsUsingBlock:^(NSString *relative, NSDictionary *best, BOOL *stop) {
-            if ([best[@"root"] isEqualToString:root]) return;
-            NSString *target = [root stringByAppendingPathComponent:relative];
-            NSDate *have = [fm attributesOfItemAtPath:target error:nil][NSFileModificationDate];
-            if (have && [best[@"date"] timeIntervalSinceDate:have] <= 1) return;
-            // Copied beside it first, so a copy that fails leaves the profile as it was.
-            NSString *temporary = [target stringByAppendingString:@".sync"];
-            [fm createDirectoryAtPath:target.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-            [fm removeItemAtPath:temporary error:nil];
-            if (![fm copyItemAtPath:[best[@"root"] stringByAppendingPathComponent:relative] toPath:temporary error:nil]) return;
-            [fm setAttributes:@{NSFileModificationDate: best[@"date"]} ofItemAtPath:temporary error:nil];
-            if (have) {
-                [fm replaceItemAtURL:[NSURL fileURLWithPath:target] withItemAtURL:[NSURL fileURLWithPath:temporary]
-                      backupItemName:nil options:0 resultingItemURL:nil error:nil];
-            } else {
-                [fm moveItemAtPath:temporary toPath:target error:nil];
-            }
-        }];
-    }
+    return changed.count;
   }
 }
 
