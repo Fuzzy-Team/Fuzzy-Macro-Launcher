@@ -25,12 +25,30 @@ namespace FuzzyMacroLauncher
     {
         public string Tag;
         public bool Beta;
+        // The release's text on GitHub, which says what changed.
+        public string Notes = "";
 
         // How the version picker lists it.
         public override string ToString()
         {
             return Beta ? Tag + " (beta)" : Tag;
         }
+    }
+
+    // A newer version of the launcher itself.
+    class LauncherRelease
+    {
+        public string Version;
+        public string Url;
+        public string Notes = "";
+    }
+
+    // One line of the health check.
+    class Check
+    {
+        public string Name;
+        public bool Ok;
+        public string Detail;
     }
 
     class Instance
@@ -96,6 +114,7 @@ namespace FuzzyMacroLauncher
     {
         const string MacroRepo = "https://github.com/Fuzzy-Team/Fuzzy-Macro";
         const string ReleasesApi = "https://api.github.com/repos/Fuzzy-Team/Fuzzy-Macro/releases?per_page=100";
+        const string LauncherReleaseApi = "https://api.github.com/repos/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/latest";
         const string ManifestUrl = "https://raw.githubusercontent.com/Fuzzy-Team/Fuzzy-Macro-Launcher/main/runtimes.json";
         public const string Platform = "windows-x64";
 
@@ -110,6 +129,10 @@ namespace FuzzyMacroLauncher
         public Launcher()
         {
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            // The copy an update replaced can only be deleted once that launcher has quit.
+            try { File.Delete(System.Reflection.Assembly.GetExecutingAssembly().Location + ".old"); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
             foreach (var folder in new[] { "instances", "addons", "downloads" }) Directory.CreateDirectory(Path.Combine(Root, folder));
         }
 
@@ -505,6 +528,370 @@ namespace FuzzyMacroLauncher
 
         #endregion
 
+        #region Duplicate
+
+        static void CopyFolder(string source, string target)
+        {
+            Directory.CreateDirectory(target);
+            foreach (var file in Directory.GetFiles(source)) File.Copy(file, Path.Combine(target, Path.GetFileName(file)), true);
+            foreach (var folder in Directory.GetDirectories(source)) CopyFolder(folder, Path.Combine(target, Path.GetFileName(folder)));
+        }
+
+        // A copy of the instance's macro, profiles and settings as a new instance. This copies files, so call it
+        // off the UI thread.
+        public Instance DuplicateInstance(Instance instance)
+        {
+            var copy = CreateInstance(instance.Name + " copy");
+            try
+            {
+                // The new instance's empty macro folder makes way for the copy.
+                DeleteFolder(copy.MacroPath);
+                CopyFolder(instance.MacroPath, copy.MacroPath);
+                var shipped = Path.Combine(instance.Path, "shipped.txt");
+                if (File.Exists(shipped)) File.Copy(shipped, Path.Combine(copy.Path, "shipped.txt"));
+            }
+            catch
+            {
+                DeleteFolder(copy.Path);
+                throw;
+            }
+            return copy;
+        }
+
+        #endregion
+
+        #region Profiles
+
+        static string ProfilesPath(Instance instance)
+        {
+            return Path.Combine(instance.MacroPath, "settings", "profiles");
+        }
+
+        // The folder in an unpacked zip that holds the profile folders: its "profiles" folder when it has one.
+        static string ProfileRoot(string unpacked)
+        {
+            var inner = Path.Combine(unpacked, "profiles");
+            return Directory.Exists(inner) ? inner : unpacked;
+        }
+
+        // Saves all of the instance's profiles to a zip.
+        public void ExportProfiles(Instance instance, string zipPath)
+        {
+            var profiles = ProfilesPath(instance);
+            if (!Directory.Exists(profiles) || Directory.GetFileSystemEntries(profiles).Length == 0)
+            {
+                throw new LauncherException("This instance has no profiles yet. Launch Fuzzy Macro once to create them.");
+            }
+            if (File.Exists(zipPath)) File.Delete(zipPath);
+            ZipFile.CreateFromDirectory(profiles, zipPath, CompressionLevel.Optimal, true);
+        }
+
+        // The folder the zip was unpacked into. Throws when it holds no profiles. Delete it when done.
+        public string UnpackProfiles(string zipPath)
+        {
+            var folder = Path.Combine(Downloads, Guid.NewGuid().ToString("N"));
+            try
+            {
+                ZipFile.ExtractToDirectory(zipPath, folder);
+            }
+            catch (InvalidDataException)
+            {
+                DeleteFolder(folder);
+                throw new LauncherException("That file isn't a zip the launcher can read.");
+            }
+            if (ProfileNames(folder).Count == 0)
+            {
+                DeleteFolder(folder);
+                throw new LauncherException("That zip doesn't hold any profiles.");
+            }
+            return folder;
+        }
+
+        // A profile is a folder with its settings in it.
+        static List<string> NamesIn(string root)
+        {
+            if (!Directory.Exists(root)) return new List<string>();
+            return Directory.GetDirectories(root).Select(Path.GetFileName)
+                .Where(name => !name.StartsWith(".") && (File.Exists(Path.Combine(root, name, "settings.txt"))
+                                                        || File.Exists(Path.Combine(root, name, "generalsettings.txt")))).ToList();
+        }
+
+        public List<string> ProfileNames(string unpacked)
+        {
+            return NamesIn(ProfileRoot(unpacked));
+        }
+
+        public List<string> ProfileNamesFor(Instance instance)
+        {
+            return NamesIn(ProfilesPath(instance));
+        }
+
+        public bool HasProfile(Instance instance, string name)
+        {
+            return Directory.Exists(Path.Combine(ProfilesPath(instance), name));
+        }
+
+        // Adds the unpacked profiles to the instance. Profiles it already has go to the Recycle Bin first.
+        public void ImportProfiles(string unpacked, Instance instance)
+        {
+            var root = ProfileRoot(unpacked);
+            var profiles = ProfilesPath(instance);
+            Directory.CreateDirectory(profiles);
+            foreach (var name in ProfileNames(unpacked))
+            {
+                var target = Path.Combine(profiles, name);
+                if (Directory.Exists(target)) RecycleFolder(target);
+                CopyFolder(Path.Combine(root, name), target);
+                // Imported files count as new, so syncing doesn't put another instance's older copy over them.
+                foreach (var file in Directory.EnumerateFiles(target, "*", SearchOption.AllDirectories)) File.SetLastWriteTimeUtc(file, DateTime.UtcNow);
+            }
+        }
+
+        static readonly object SyncLock = new object();
+
+        // Which instances share each profile, and how: profileLinks in the settings maps a profile's name to
+        // a dictionary of instance folder to "both", "send" or "receive". An instance that isn't there doesn't
+        // share it. Returns null when it doesn't.
+        public string SyncMode(string profile, Instance instance)
+        {
+            object links, modes, mode = null;
+            if (Settings().TryGetValue("profileLinks", out links))
+            {
+                var all = links as Dictionary<string, object>;
+                if (all != null && all.TryGetValue(profile, out modes))
+                {
+                    var forProfile = modes as Dictionary<string, object>;
+                    if (forProfile != null) forProfile.TryGetValue(instance.Folder, out mode);
+                }
+            }
+            return mode as string;
+        }
+
+        // Pass null to stop sharing the profile from this instance.
+        public void SetSyncMode(string profile, Instance instance, string mode)
+        {
+            lock (SyncLock)
+            {
+                var settings = Settings();
+                object value;
+                var links = settings.TryGetValue("profileLinks", out value) ? value as Dictionary<string, object> : null;
+                if (links == null) links = new Dictionary<string, object>();
+                var modes = links.TryGetValue(profile, out value) ? value as Dictionary<string, object> : null;
+                if (modes == null) modes = new Dictionary<string, object>();
+                if (mode != null) modes[instance.Folder] = mode;
+                else modes.Remove(instance.Folder);
+                if (modes.Count > 0) links[profile] = modes;
+                else links.Remove(profile);
+                settings["profileLinks"] = links;
+                SaveSettings(settings);
+            }
+        }
+
+        // Moves the profile to the Recycle Bin and stops sharing it from this instance.
+        public void DeleteProfile(string name, Instance instance)
+        {
+            RecycleFolder(Path.Combine(ProfilesPath(instance), name));
+            SetSyncMode(name, instance, null);
+        }
+
+        // For each shared profile, the newest copy of each of its files among the instances that send it goes
+        // to the ones that receive it, leaving out the instance in skipFolder, which is running. A file is only
+        // replaced by a newer one, and nothing is deleted. Returns how many profiles changed.
+        public int SyncProfiles(string skipFolder)
+        {
+            lock (SyncLock)
+            {
+                object value;
+                var links = Settings().TryGetValue("profileLinks", out value) ? value as Dictionary<string, object> : null;
+                if (links == null) return 0;
+                var byFolder = Instances().Where(i => Directory.Exists(i.MacroPath)).ToDictionary(i => i.Folder);
+                var changed = new HashSet<string>();
+                foreach (var link in links)
+                {
+                    var modes = link.Value as Dictionary<string, object>;
+                    if (modes == null) continue;
+                    // The newest copy of each file among the instances that send it, and the folder it's in.
+                    var newest = new Dictionary<string, KeyValuePair<DateTime, string>>();
+                    foreach (var mode in modes)
+                    {
+                        Instance instance;
+                        if (!byFolder.TryGetValue(mode.Key, out instance) || (mode.Value as string) == "receive") continue;
+                        var root = Path.Combine(ProfilesPath(instance), link.Key);
+                        if (!Directory.Exists(root)) continue;
+                        foreach (var relative in ListFiles(root))
+                        {
+                            var date = File.GetLastWriteTimeUtc(Path.Combine(root, relative.Replace('/', '\\')));
+                            KeyValuePair<DateTime, string> best;
+                            if (!newest.TryGetValue(relative, out best) || date > best.Key) newest[relative] = new KeyValuePair<DateTime, string>(date, root);
+                        }
+                    }
+                    foreach (var mode in modes)
+                    {
+                        Instance instance;
+                        if (!byFolder.TryGetValue(mode.Key, out instance) || (mode.Value as string) == "send" || instance.Folder == skipFolder) continue;
+                        var root = Path.Combine(ProfilesPath(instance), link.Key);
+                        foreach (var entry in newest)
+                        {
+                            if (entry.Value.Value == root) continue;
+                            var target = Path.Combine(root, entry.Key.Replace('/', '\\'));
+                            var exists = File.Exists(target);
+                            if (exists && (entry.Value.Key - File.GetLastWriteTimeUtc(target)).TotalSeconds <= 1) continue;
+                            // Copied beside it first, so a copy that fails leaves the profile as it was.
+                            var temporary = target + ".sync";
+                            try
+                            {
+                                Directory.CreateDirectory(Path.GetDirectoryName(target));
+                                File.Copy(Path.Combine(entry.Value.Value, entry.Key.Replace('/', '\\')), temporary, true);
+                                File.SetLastWriteTimeUtc(temporary, entry.Value.Key);
+                                if (exists) File.Replace(temporary, target, null);
+                                else File.Move(temporary, target);
+                                changed.Add(link.Key);
+                            }
+                            catch (IOException) { }
+                            catch (UnauthorizedAccessException) { }
+                        }
+                    }
+                }
+                return changed.Count;
+            }
+        }
+
+        #endregion
+
+        #region Health check
+
+        // What's working and what isn't, for the instance. This runs tools, so call it off the UI thread.
+        public List<Check> HealthCheck(Instance instance)
+        {
+            var checks = new List<Check>();
+            var version = instance.Version;
+            checks.Add(new Check
+            {
+                Name = "Fuzzy Macro files",
+                Ok = version != null,
+                Detail = version != null ? "Version " + version : "The files are missing. Change Version or Repair Install puts them back.",
+            });
+            checks.Add(new Check
+            {
+                Name = "This PC",
+                Ok = Environment.Is64BitOperatingSystem,
+                Detail = Environment.Is64BitOperatingSystem ? "Fuzzy Macro can run here." : "Fuzzy Macro needs 64-bit Windows.",
+            });
+
+            if (!Directory.Exists(EnvironmentPath))
+            {
+                checks.Add(new Check { Name = "Python environment", Ok = true, Detail = "Not installed yet. It downloads the first time you launch." });
+            }
+            else
+            {
+                var python = (Output(Path.Combine(EnvironmentPath, "Scripts", "python.exe"), "--version") ?? "").Trim();
+                checks.Add(new Check
+                {
+                    Name = "Python environment",
+                    Ok = python.Length > 0,
+                    Detail = python.Length > 0 ? python : "fuzzy-macro-env in your user folder doesn't work. Repair Environment replaces it.",
+                });
+            }
+
+            double gigabytes = new DriveInfo(Path.GetPathRoot(Root)).AvailableFreeSpace / 1e9;
+            checks.Add(new Check
+            {
+                Name = "Disk space",
+                Ok = gigabytes >= 1,
+                Detail = gigabytes.ToString("0.0") + " GB free" + (gigabytes >= 1 ? "" : ". Free some space so updates can install."),
+            });
+            return checks;
+        }
+
+        #endregion
+
+        #region Launcher update
+
+        public static string LauncherVersion
+        {
+            get { return System.Reflection.Assembly.GetExecutingAssembly().GetName().Version.ToString(3); }
+        }
+
+        // A newer release of the launcher, or null when this one is the newest. This uses the network and blocks.
+        public LauncherRelease CheckLauncher()
+        {
+            var release = Json.DeserializeObject(GetText(LauncherReleaseApi)) as Dictionary<string, object>;
+            object tag, assets, body;
+            if (release == null || !release.TryGetValue("tag_name", out tag) || !(tag is string)) return null;
+            var version = ((string)tag).StartsWith("v") ? ((string)tag).Substring(1) : (string)tag;
+            if (!Versions.IsVersion(version) || Versions.Compare(version, LauncherVersion) <= 0) return null;
+            if (!release.TryGetValue("assets", out assets) || !(assets is object[])) return null;
+            foreach (var asset in ((object[])assets).OfType<Dictionary<string, object>>())
+            {
+                object name, url;
+                if (!asset.TryGetValue("name", out name) || !((name as string) ?? "").EndsWith("-Windows.zip")) continue;
+                if (!asset.TryGetValue("browser_download_url", out url) || !(url is string)) continue;
+                return new LauncherRelease
+                {
+                    Version = version,
+                    Url = (string)url,
+                    Notes = release.TryGetValue("body", out body) && body is string ? (string)body : "",
+                };
+            }
+            return null;
+        }
+
+        // Downloads the update and puts it in place of the running launcher. A running program can be renamed
+        // but not overwritten, so the old copy is renamed to .old, which the next start deletes. The caller then
+        // starts the new copy, whose path this returns, and quits.
+        public string InstallLauncher(LauncherRelease update, Progress progress)
+        {
+            var exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            var folder = Path.GetDirectoryName(exe);
+            try
+            {
+                var probe = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".tmp");
+                File.WriteAllText(probe, "");
+                File.Delete(probe);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                throw new LauncherException("The launcher can't replace itself in " + Path.GetFileName(folder) + ". Move it to a folder you can write to first.");
+            }
+            var zip = Path.Combine(Downloads, "launcher.zip");
+            Download(update.Url, zip, "Downloading launcher " + update.Version, progress);
+            progress(-1, "Preparing the update");
+            var unpacked = Path.Combine(Downloads, Guid.NewGuid().ToString("N"));
+            try
+            {
+                ZipFile.ExtractToDirectory(zip, unpacked);
+                var fresh = Directory.GetFiles(unpacked, "*.exe").FirstOrDefault();
+                if (fresh == null) throw new LauncherException("The download didn't contain the launcher.");
+                var old = exe + ".old";
+                File.Delete(old);
+                File.Move(exe, old);
+                try
+                {
+                    File.Copy(fresh, exe, true);
+                    if (File.Exists(fresh + ".config")) File.Copy(fresh + ".config", exe + ".config", true);
+                }
+                catch
+                {
+                    // The old launcher stays if the new one can't be put in.
+                    File.Delete(exe);
+                    File.Move(old, exe);
+                    throw;
+                }
+            }
+            catch (InvalidDataException)
+            {
+                throw new LauncherException("The download was damaged. Try again.");
+            }
+            finally
+            {
+                File.Delete(zip);
+                DeleteFolder(unpacked);
+            }
+            return exe;
+        }
+
+        #endregion
+
         #region Manifest and releases
 
         // The newest runtimes.json, or the last one fetched when offline. FUZZY_LAUNCHER_MANIFEST points
@@ -550,11 +937,16 @@ namespace FuzzyMacroLauncher
             var releases = new List<Release>();
             foreach (var item in list.OfType<Dictionary<string, object>>())
             {
-                object tag, prerelease;
+                object tag, prerelease, body;
                 // Other releases, like the one holding images, aren't versions.
                 if (!item.TryGetValue("tag_name", out tag) || !Versions.IsVersion(tag as string)) continue;
                 if (PlatformFor((string)tag, manifest) == null) continue;
-                releases.Add(new Release { Tag = (string)tag, Beta = item.TryGetValue("prerelease", out prerelease) && prerelease is bool && (bool)prerelease });
+                releases.Add(new Release
+                {
+                    Tag = (string)tag,
+                    Beta = item.TryGetValue("prerelease", out prerelease) && prerelease is bool && (bool)prerelease,
+                    Notes = item.TryGetValue("body", out body) && body is string ? (string)body : "",
+                });
             }
             releases.Sort((a, b) => Versions.Compare(b.Tag, a.Tag));
             return releases;

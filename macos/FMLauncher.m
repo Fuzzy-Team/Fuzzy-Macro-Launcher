@@ -1,10 +1,12 @@
 #import "FMLauncher.h"
 #import <CommonCrypto/CommonDigest.h>
+#import "FMPermissions.h"
 #include <sys/sysctl.h>
 
 static NSString *const MacroRepo = @"https://github.com/Fuzzy-Team/Fuzzy-Macro";
 static NSString *const ReleasesAPI = @"https://api.github.com/repos/Fuzzy-Team/Fuzzy-Macro/releases?per_page=100";
 static NSString *const ManifestURL = @"https://raw.githubusercontent.com/Fuzzy-Team/Fuzzy-Macro-Launcher/main/runtimes.json";
+static NSString *const LauncherReleaseAPI = @"https://api.github.com/repos/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/latest";
 
 static NSError *FMError(NSString *message) {
     return [NSError errorWithDomain:@"FuzzyMacroLauncher" code:1 userInfo:@{NSLocalizedDescriptionKey: message}];
@@ -235,6 +237,9 @@ static BOOL FMIsUserData(NSString *relative) {
 @end
 
 @implementation FMRelease
+@end
+
+@implementation FMLauncherUpdate
 @end
 
 #pragma mark - Launcher
@@ -506,6 +511,294 @@ static NSString *FMScrubSettings(NSString *text) {
     return ok;
 }
 
+#pragma mark Duplicate
+
+- (FMInstance *)duplicateInstance:(FMInstance *)instance error:(NSError **)error {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    FMInstance *copy = [self instanceNamed:[instance.name stringByAppendingString:@" copy"] externalPath:nil error:error];
+    if (!copy) return nil;
+    // The new instance's empty macro folder makes way for the copy.
+    [fm removeItemAtPath:copy.macroPath error:nil];
+    BOOL ok = [fm copyItemAtPath:instance.macroPath toPath:copy.macroPath error:error];
+    NSString *shipped = [instance.path stringByAppendingPathComponent:@"shipped.txt"];
+    if (ok && [fm fileExistsAtPath:shipped]) {
+        ok = [fm copyItemAtPath:shipped toPath:[copy.path stringByAppendingPathComponent:@"shipped.txt"] error:error];
+    }
+    if (!ok) {
+        [fm removeItemAtPath:copy.path error:nil];
+        return nil;
+    }
+    return copy;
+}
+
+#pragma mark Profiles
+
+static NSString *FMProfilesPath(FMInstance *instance) {
+    return [instance.macroPath stringByAppendingPathComponent:@"settings/profiles"];
+}
+
+// The folder in an unpacked zip that holds the profile folders: its "profiles" folder when it has one.
+static NSString *FMProfileRoot(NSString *unpacked) {
+    NSString *inner = [unpacked stringByAppendingPathComponent:@"profiles"];
+    BOOL directory = NO;
+    return [[NSFileManager defaultManager] fileExistsAtPath:inner isDirectory:&directory] && directory ? inner : unpacked;
+}
+
+- (BOOL)exportProfilesFor:(FMInstance *)instance to:(NSString *)zipPath error:(NSError **)error {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm contentsOfDirectoryAtPath:FMProfilesPath(instance) error:nil].count) {
+        if (error) *error = FMError(@"This instance has no profiles yet. Launch Fuzzy Macro once to create them.");
+        return NO;
+    }
+    [fm removeItemAtPath:zipPath error:nil];
+    return FMRun(@"/usr/bin/ditto", @[@"-c", @"-k", @"--keepParent", @"--norsrc", @"--noextattr", FMProfilesPath(instance), zipPath], error);
+}
+
+- (NSString *)unpackProfiles:(NSString *)zipPath error:(NSError **)error {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *folder = [[self.root stringByAppendingPathComponent:@"downloads"] stringByAppendingPathComponent:[NSUUID UUID].UUIDString];
+    if (!FMRun(@"/usr/bin/ditto", @[@"-x", @"-k", zipPath, folder], error)) {
+        [fm removeItemAtPath:folder error:nil];
+        return nil;
+    }
+    if (![self profileNamesIn:folder].count) {
+        [fm removeItemAtPath:folder error:nil];
+        if (error) *error = FMError(@"That zip doesn't hold any profiles.");
+        return nil;
+    }
+    return folder;
+}
+
+// A profile is a folder with its settings in it.
+static NSArray<NSString *> *FMProfileNames(NSString *root) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray *names = [NSMutableArray array];
+    for (NSString *name in [fm contentsOfDirectoryAtPath:root error:nil]) {
+        NSString *path = [root stringByAppendingPathComponent:name];
+        if (![name hasPrefix:@"."] && ([fm fileExistsAtPath:[path stringByAppendingPathComponent:@"settings.txt"]]
+                                       || [fm fileExistsAtPath:[path stringByAppendingPathComponent:@"generalsettings.txt"]])) {
+            [names addObject:name];
+        }
+    }
+    return names;
+}
+
+- (NSArray<NSString *> *)profileNamesIn:(NSString *)unpacked {
+    return FMProfileNames(FMProfileRoot(unpacked));
+}
+
+- (NSArray<NSString *> *)profileNamesFor:(FMInstance *)instance {
+    return FMProfileNames(FMProfilesPath(instance));
+}
+
+- (BOOL)instance:(FMInstance *)instance hasProfileNamed:(NSString *)name {
+    return [[NSFileManager defaultManager] fileExistsAtPath:[FMProfilesPath(instance) stringByAppendingPathComponent:name]];
+}
+
+- (BOOL)importProfilesFrom:(NSString *)unpacked into:(FMInstance *)instance error:(NSError **)error {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *root = FMProfileRoot(unpacked);
+    NSString *profiles = FMProfilesPath(instance);
+    if (![fm createDirectoryAtPath:profiles withIntermediateDirectories:YES attributes:nil error:error]) return NO;
+    for (NSString *name in [self profileNamesIn:unpacked]) {
+        NSString *target = [profiles stringByAppendingPathComponent:name];
+        if ([fm fileExistsAtPath:target] && ![fm trashItemAtURL:[NSURL fileURLWithPath:target] resultingItemURL:nil error:error]) return NO;
+        if (![fm copyItemAtPath:[root stringByAppendingPathComponent:name] toPath:target error:error]) return NO;
+        // Imported files count as new, so syncing doesn't put another instance's older copy over them.
+        for (NSString *relative in FMListFiles(target)) {
+            [fm setAttributes:@{NSFileModificationDate: [NSDate date]} ofItemAtPath:[target stringByAppendingPathComponent:relative] error:nil];
+        }
+    }
+    return YES;
+}
+
+// Which instances share each profile, and how: profileLinks in the settings maps a profile's name to a
+// dictionary of instance folder to "both", "send" or "receive". An instance that isn't there doesn't share it.
+- (NSString *)syncModeOf:(NSString *)profile in:(FMInstance *)instance {
+    NSDictionary *links = [self settings][@"profileLinks"];
+    NSDictionary *modes = [links isKindOfClass:[NSDictionary class]] ? links[profile] : nil;
+    NSString *mode = [modes isKindOfClass:[NSDictionary class]] ? modes[instance.folder] : nil;
+    return [mode isKindOfClass:[NSString class]] ? mode : nil;
+}
+
+- (void)setSyncMode:(NSString *)mode ofProfile:(NSString *)profile in:(FMInstance *)instance {
+  @synchronized (self) {
+    NSMutableDictionary *settings = [self settings];
+    NSMutableDictionary *links = [settings[@"profileLinks"] isKindOfClass:[NSDictionary class]] ? [settings[@"profileLinks"] mutableCopy] : [NSMutableDictionary dictionary];
+    NSMutableDictionary *modes = [links[profile] isKindOfClass:[NSDictionary class]] ? [links[profile] mutableCopy] : [NSMutableDictionary dictionary];
+    if (mode) modes[instance.folder] = mode; else [modes removeObjectForKey:instance.folder];
+    if (modes.count) links[profile] = modes; else [links removeObjectForKey:profile];
+    settings[@"profileLinks"] = links;
+    [self saveSettings:settings];
+  }
+}
+
+- (BOOL)deleteProfile:(NSString *)name from:(FMInstance *)instance error:(NSError **)error {
+    NSURL *folder = [NSURL fileURLWithPath:[FMProfilesPath(instance) stringByAppendingPathComponent:name]];
+    if (![[NSFileManager defaultManager] trashItemAtURL:folder resultingItemURL:nil error:error]) return NO;
+    [self setSyncMode:nil ofProfile:name in:instance];
+    return YES;
+}
+
+// For each shared profile, the newest copy of each of its files among the instances that send it goes to
+// the ones that receive it. A file is only replaced by a newer one, and nothing is deleted. Returns how many
+// profiles changed.
+- (NSUInteger)syncProfilesSkipping:(NSString *)skipFolder {
+  @synchronized (self) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSDictionary *links = [self settings][@"profileLinks"];
+    if (![links isKindOfClass:[NSDictionary class]]) return 0;
+    NSMutableDictionary<NSString *, FMInstance *> *byFolder = [NSMutableDictionary dictionary];
+    for (FMInstance *instance in [self instances]) {
+        if ([fm fileExistsAtPath:instance.macroPath]) byFolder[instance.folder] = instance;
+    }
+    NSMutableSet<NSString *> *changed = [NSMutableSet set];
+    for (NSString *name in links) {
+        NSDictionary *modes = links[name];
+        if (![modes isKindOfClass:[NSDictionary class]]) continue;
+        NSMutableDictionary<NSString *, NSDictionary *> *newest = [NSMutableDictionary dictionary];
+        for (NSString *folder in modes) {
+            if (!byFolder[folder] || [modes[folder] isEqual:@"receive"]) continue;
+            NSString *root = [FMProfilesPath(byFolder[folder]) stringByAppendingPathComponent:name];
+            for (NSString *relative in FMListFiles(root)) {
+                NSDate *date = [fm attributesOfItemAtPath:[root stringByAppendingPathComponent:relative] error:nil][NSFileModificationDate];
+                NSDictionary *best = newest[relative];
+                if (date && (!best || [date compare:best[@"date"]] == NSOrderedDescending)) newest[relative] = @{@"date": date, @"root": root};
+            }
+        }
+        for (NSString *folder in modes) {
+            if (!byFolder[folder] || [modes[folder] isEqual:@"send"] || [folder isEqualToString:skipFolder]) continue;
+            NSString *root = [FMProfilesPath(byFolder[folder]) stringByAppendingPathComponent:name];
+            [newest enumerateKeysAndObjectsUsingBlock:^(NSString *relative, NSDictionary *best, BOOL *stop) {
+                if ([best[@"root"] isEqualToString:root]) return;
+                NSString *target = [root stringByAppendingPathComponent:relative];
+                NSDate *have = [fm attributesOfItemAtPath:target error:nil][NSFileModificationDate];
+                if (have && [best[@"date"] timeIntervalSinceDate:have] <= 1) return;
+                // Copied beside it first, so a copy that fails leaves the profile as it was.
+                NSString *temporary = [target stringByAppendingString:@".sync"];
+                [fm createDirectoryAtPath:target.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+                [fm removeItemAtPath:temporary error:nil];
+                if (![fm copyItemAtPath:[best[@"root"] stringByAppendingPathComponent:relative] toPath:temporary error:nil]) return;
+                [fm setAttributes:@{NSFileModificationDate: best[@"date"]} ofItemAtPath:temporary error:nil];
+                BOOL done = have ? [fm replaceItemAtURL:[NSURL fileURLWithPath:target] withItemAtURL:[NSURL fileURLWithPath:temporary]
+                                         backupItemName:nil options:0 resultingItemURL:nil error:nil]
+                                 : [fm moveItemAtPath:temporary toPath:target error:nil];
+                if (done) [changed addObject:name];
+            }];
+        }
+    }
+    return changed.count;
+  }
+}
+
+#pragma mark Health check
+
+- (NSArray<NSDictionary *> *)healthCheckFor:(FMInstance *)instance {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray *checks = [NSMutableArray array];
+    void (^add)(NSString *, BOOL, NSString *) = ^(NSString *name, BOOL ok, NSString *detail) {
+        [checks addObject:@{@"name": name, @"ok": @(ok), @"detail": detail}];
+    };
+    NSString *version = instance.version;
+    add(@"Fuzzy Macro files", version != nil, version ? [@"Version " stringByAppendingString:version]
+                                                      : @"The files are missing. Change Version or Repair Install puts them back.");
+    add(@"This Mac", self.platform != nil, self.platform ? @"Fuzzy Macro can run here." : self.unsupportedReason);
+
+    if (![fm attributesOfItemAtPath:self.environmentPath error:nil]) {
+        add(@"Python environment", YES, @"Not installed yet. It downloads the first time you launch.");
+    } else {
+        NSString *python = [[FMOutput([self.environmentPath stringByAppendingPathComponent:@"bin/python"], @[@"--version"])
+                             stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] copy];
+        add(@"Python environment", python.length > 0, python.length ? python
+            : @"fuzzy-macro-env in your home folder doesn't work. Repair Environment replaces it.");
+    }
+
+    for (FMPermission *permission in FMPermissions()) {
+        add(permission.name, permission.granted || !permission.required, permission.granted ? @"Allowed" : @"Not allowed. Open Setup to allow it.");
+    }
+
+    BOOL blocked = FMChromeBlocked();
+    add(@"Google Chrome access", !blocked, blocked ? @"macOS blocks the launcher from Chrome's files. In System Settings, Privacy & Security, "
+                                                    "Files & Folders, turn on Google Chrome under Fuzzy Macro Launcher."
+                                                  : @"Allowed");
+
+    double gigabytes =[[fm attributesOfFileSystemForPath:self.root error:nil][NSFileSystemFreeSize] doubleValue] / 1e9;
+    add(@"Disk space", gigabytes >= 1, [NSString stringWithFormat:@"%.1f GB free%@", gigabytes,
+                                        gigabytes >= 1 ? @"" : @". Free some space so updates can install."]);
+    return checks;
+}
+
+#pragma mark Launcher update
+
+- (NSString *)launcherVersion {
+    return [NSBundle mainBundle].infoDictionary[@"CFBundleShortVersionString"] ?: @"0.0.0";
+}
+
+- (FMLauncherUpdate *)launcherUpdate:(NSError **)error {
+    NSData *data = FMGet(LauncherReleaseAPI, error);
+    NSDictionary *release = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    NSString *tag = [release isKindOfClass:[NSDictionary class]] ? release[@"tag_name"] : nil;
+    NSString *version = [tag hasPrefix:@"v"] ? [tag substringFromIndex:1] : tag;
+    NSInteger parts[3];
+    NSString *letter;
+    if (![version isKindOfClass:[NSString class]] || !FMParseVersion(version, parts, &letter)
+        || FMCompareVersions(version, self.launcherVersion) != NSOrderedDescending) return nil;
+    for (NSDictionary *asset in release[@"assets"]) {
+        if (![asset[@"name"] hasSuffix:@"-macOS.zip"]) continue;
+        FMLauncherUpdate *update = [FMLauncherUpdate new];
+        update.version = version;
+        update.url = asset[@"browser_download_url"];
+        update.notes = [release[@"body"] isKindOfClass:[NSString class]] ? release[@"body"] : @"";
+        return update;
+    }
+    return nil;
+}
+
+- (BOOL)installLauncherUpdate:(FMLauncherUpdate *)update progress:(FMProgress)progress error:(NSError **)error {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *app = [NSBundle mainBundle].bundlePath;
+    if (![fm isWritableFileAtPath:app.stringByDeletingLastPathComponent]) {
+        if (error) *error = FMError([NSString stringWithFormat:@"The launcher can't replace itself in %@. Move it to your Applications folder first.",
+                                     app.stringByDeletingLastPathComponent.lastPathComponent]);
+        return NO;
+    }
+    NSString *downloads = [self.root stringByAppendingPathComponent:@"downloads"];
+    NSString *zip = [downloads stringByAppendingPathComponent:@"launcher.zip"];
+    if (!FMDownloadFile(update.url, zip, [@"Downloading launcher " stringByAppendingString:update.version], progress, error)) return NO;
+
+    progress(-1, @"Preparing the update");
+    NSString *unpacked = [downloads stringByAppendingPathComponent:[NSUUID UUID].UUIDString];
+    BOOL ok = FMRun(@"/usr/bin/ditto", @[@"-x", @"-k", zip, unpacked], error);
+    [fm removeItemAtPath:zip error:nil];
+    NSString *fresh = [unpacked stringByAppendingPathComponent:app.lastPathComponent];
+    if (ok && ![fm fileExistsAtPath:fresh]) {
+        ok = NO;
+        if (error) *error = FMError(@"The download didn't contain the launcher.");
+    }
+    if (!ok) {
+        [fm removeItemAtPath:unpacked error:nil];
+        return NO;
+    }
+
+    // Once this app has quit: the new copy is made beside the old one, the old one goes to the Trash, and
+    // the new one takes its place and opens. If the copy fails, the old one stays.
+    NSString *script = @"while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; "
+        "ditto \"$2\" \"$3.new\" && mv \"$3\" \"$HOME/.Trash/Fuzzy Macro Launcher $(date +%s).app\" && mv \"$3.new\" \"$3\"; "
+        "rm -rf \"$4\"; open \"$3\"";
+    NSTask *task = [NSTask new];
+    task.launchPath = @"/bin/sh";
+    task.arguments = @[@"-c", script, @"sh", [NSString stringWithFormat:@"%d", [NSProcessInfo processInfo].processIdentifier], fresh, app, unpacked];
+    task.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+    task.standardError = [NSFileHandle fileHandleWithNullDevice];
+    @try {
+        [task launch];
+    } @catch (NSException *exception) {
+        if (error) *error = FMError(exception.reason);
+        return NO;
+    }
+    return YES;
+}
+
 #pragma mark Manifest
 
 // The newest runtimes.json, or the last one fetched when offline. FUZZY_LAUNCHER_MANIFEST points
@@ -553,6 +846,7 @@ static NSString *FMScrubSettings(NSString *text) {
         FMRelease *release = [FMRelease new];
         release.tag = tag;
         release.beta = [item[@"prerelease"] boolValue];
+        release.notes = [item[@"body"] isKindOfClass:[NSString class]] ? item[@"body"] : @"";
         [releases addObject:release];
     }
     [releases sortUsingComparator:^NSComparisonResult(FMRelease *a, FMRelease *b) {

@@ -27,6 +27,9 @@ typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMBu
 @property (nonatomic) BOOL running;
 // A smaller button that sizes itself to its title, for the instance's rename and delete, update and log buttons.
 @property (nonatomic) BOOL compact;
+// A line icon in place of the title: new, add, refresh, folder, profiles, change, more, copy, save, bug, trash or check. Set a
+// toolTip so it says what it does.
+@property (nonatomic, copy) NSString *icon;
 - (instancetype)initWithTitle:(NSString *)title style:(FMButtonStyle)style target:(id)target action:(SEL)action;
 @end
 

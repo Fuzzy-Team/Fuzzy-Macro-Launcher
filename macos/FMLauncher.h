@@ -19,6 +19,15 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 @interface FMRelease : NSObject
 @property (copy) NSString *tag;
 @property BOOL beta;
+// The release's text on GitHub, which says what changed.
+@property (copy) NSString *notes;
+@end
+
+// A newer version of the launcher itself.
+@interface FMLauncherUpdate : NSObject
+@property (copy) NSString *version;
+@property (copy) NSString *url;
+@property (copy) NSString *notes;
 @end
 
 @interface FMLauncher : NSObject
@@ -49,6 +58,42 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 // Writes a zip for support to zipPath: the instance's current profile, its log and system info. It reads the
 // files directly, so it works when the macro can't start. This runs tools, so call it off the main thread.
 - (BOOL)exportDebugFor:(FMInstance *)instance to:(NSString *)zipPath error:(NSError **)error;
+
+// A copy of the instance's macro, profiles and settings as a new instance. This copies files, so call it off
+// the main thread.
+- (FMInstance *)duplicateInstance:(FMInstance *)instance error:(NSError **)error;
+
+// Profiles. Exporting zips all of the instance's profiles. Importing is in steps, since profiles with the
+// same name are replaced: unpack a zip, ask which names it has, then import. These run tools, so call them
+// off the main thread.
+- (BOOL)exportProfilesFor:(FMInstance *)instance to:(NSString *)zipPath error:(NSError **)error;
+// The folder the zip was unpacked into, or nil with error when it holds no profiles. Remove it when done.
+- (NSString *)unpackProfiles:(NSString *)zipPath error:(NSError **)error;
+- (NSArray<NSString *> *)profileNamesIn:(NSString *)unpacked;
+- (BOOL)instance:(FMInstance *)instance hasProfileNamed:(NSString *)name;
+// Adds the unpacked profiles to the instance. Profiles it already has move to the Trash first.
+- (BOOL)importProfilesFrom:(NSString *)unpacked into:(FMInstance *)instance error:(NSError **)error;
+// The names of the instance's profiles.
+- (NSArray<NSString *> *)profileNamesFor:(FMInstance *)instance;
+// How the instance shares a profile with the others: "both", "send" (its changes go out, others' don't come
+// in) or "receive". nil when it doesn't share it. Pass nil to setSyncMode to stop sharing.
+- (NSString *)syncModeOf:(NSString *)profile in:(FMInstance *)instance;
+- (void)setSyncMode:(NSString *)mode ofProfile:(NSString *)profile in:(FMInstance *)instance;
+// Moves the profile to the Trash and stops sharing it from this instance.
+- (BOOL)deleteProfile:(NSString *)name from:(FMInstance *)instance error:(NSError **)error;
+// Carries each shared profile's newest files to the instances that receive it, leaving out the instance in
+// skipFolder, which is running. Returns how many profiles changed.
+- (NSUInteger)syncProfilesSkipping:(NSString *)skipFolder;
+
+// What's working and what isn't, for the instance: dictionaries with name, ok and detail. This runs tools,
+// so call it off the main thread.
+- (NSArray<NSDictionary *> *)healthCheckFor:(FMInstance *)instance;
+
+// The launcher's own version, and a newer release of it when there is one. These use the network and block.
+@property (readonly) NSString *launcherVersion;
+- (FMLauncherUpdate *)launcherUpdate:(NSError **)error;
+// Downloads the update and starts a script that swaps it in once this app has quit. The caller quits.
+- (BOOL)installLauncherUpdate:(FMLauncherUpdate *)update progress:(FMProgress)progress error:(NSError **)error;
 
 // These use the network and block, so call them off the main thread.
 // Releases this Mac can run, newest first.

@@ -4,6 +4,7 @@
 #import "FMStyle.h"
 #import "FMPermissions.h"
 #import "FMSetupView.h"
+#import "FMProfilesView.h"
 #include <fcntl.h>
 #include <signal.h>
 
@@ -13,6 +14,27 @@ static NSAlert *FMAlert(void) {
     NSAlert *alert = [NSAlert new];
     alert.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameVibrantDark];
     return alert;
+}
+
+// What's new in a release, to scroll through under an alert's text.
+static NSView *FMNotes(NSString *notes) {
+    NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 360, 150)];
+    NSTextView *text = [[NSTextView alloc] initWithFrame:scroll.bounds];
+    text.string = [notes stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    text.font = [NSFont systemFontOfSize:12];
+    text.textColor = FMText;
+    text.editable = NO;
+    text.drawsBackground = NO;
+    text.textContainerInset = NSMakeSize(6, 8);
+    text.autoresizingMask = NSViewWidthSizable;
+    scroll.documentView = text;
+    scroll.hasVerticalScroller = YES;
+    scroll.drawsBackground = NO;
+    scroll.wantsLayer = YES;
+    scroll.layer.cornerRadius = 6;
+    scroll.layer.borderWidth = 1;
+    scroll.layer.borderColor = FMBorder.CGColor;
+    return scroll;
 }
 
 // An instance in the sidebar: the selected one gets a soft honey tint and honey text.
@@ -33,7 +55,7 @@ static NSAlert *FMAlert(void) {
 - (void)didAddSubview:(NSView *)view { [super didAddSubview:view]; [self recolor]; }
 @end
 
-@interface FMWindowController () <NSTableViewDataSource, NSTableViewDelegate>
+@interface FMWindowController () <NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate>
 @end
 
 @implementation FMWindowController {
@@ -46,14 +68,26 @@ static NSAlert *FMAlert(void) {
     // Permissions and the search for macros, over the instance's side of the window while it shows.
     FMSetupView *_setup;
     BOOL _scanning;
-    FMButton *_newButton, *_addButton, *_folderButton, *_renameButton, *_removeButton;
+    // Profiles and how instances share them, over the instance's side of the window while it shows.
+    FMProfilesView *_profilesPage;
+    FMButton *_newButton, *_addButton, *_profilesButton, *_folderButton, *_moreButton;
     // Offered when a newer version than the instance's is out.
     FMButton *_updateButton;
     BOOL _checking;
+    // Offered when a newer launcher is out. Once its update is on the way, quitting doesn't ask.
+    FMButton *_launcherButton, *_checkButton;
+    FMLauncherUpdate *_launcherUpdate;
+    BOOL _updatingLauncher;
+    // The macro's state in the menu bar, when that's turned on.
+    NSStatusItem *_statusItem;
+    // Search and errors-only over the log. _logRaw is the log's text before they apply.
+    NSSearchField *_logSearch;
+    NSButton *_errorsOnly;
+    NSMutableString *_logRaw;
     // Copy, save and export the log, which the macro writes even when it can't start.
     FMButton *_copyButton;
     NSArray<FMButton *> *_logButtons;
-    // The buttons that change the instance, off while its macro runs.
+    // The tools that change the instance, off while its macro runs.
     NSArray<FMButton *> *_actions;
     // Everything that belongs to the selected instance, hidden when there is none.
     NSArray<NSView *> *_instanceViews;
@@ -64,7 +98,7 @@ static NSAlert *FMAlert(void) {
     NSTextView *_logView;
     NSString *_logFolder;
     unsigned long long _logOffset;
-    BOOL _logEmpty;
+    BOOL _checkingLauncher;
     BOOL _busy;
     NSString *_busyMessage;
     // A note under the state, like "Stopped with an error", until the next launch.
@@ -105,6 +139,7 @@ static NSAlert *FMAlert(void) {
         [self reloadSelecting:[_launcher settings][@"selected"]];
         if ([_launcher settings][@"setupDone"]) [self findExisting]; else [self showSetup:nil];
         [self checkForUpdates];
+        [self checkLauncher:NO];
         // Follows the log as the macro writes it, and notices when the macro's window opens.
         [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     }
@@ -139,8 +174,13 @@ static NSAlert *FMAlert(void) {
     scroll.drawsBackground = NO;
     scroll.translatesAutoresizingMaskIntoConstraints = NO;
 
-    _newButton = [[FMButton alloc] initWithTitle:@"+  New Instance" style:FMButtonQuiet target:self action:@selector(newInstance:)];
-    _addButton = [[FMButton alloc] initWithTitle:@"Add Existing…" style:FMButtonQuiet target:self action:@selector(addExisting:)];
+    _newButton = [self iconButton:@"new" tip:@"New Instance" action:@selector(newInstance:)];
+    _addButton = [self iconButton:@"add" tip:@"Add an Existing Fuzzy Macro…" action:@selector(addExisting:)];
+    _profilesButton = [self iconButton:@"profiles" tip:@"Profiles" action:@selector(showProfiles:)];
+    NSStackView *sidebarTools = [NSStackView stackViewWithViews:@[_newButton, _addButton, _profilesButton]];
+    sidebarTools.distribution = NSStackViewDistributionFillEqually;
+    sidebarTools.spacing = 8;
+    sidebarTools.translatesAutoresizingMaskIntoConstraints = NO;
 
     _title = FMLabel(@"", 30, @"SemiBold", FMText);
     _subtitle = FMLabel(@"", 14, @"Regular", FMDim);
@@ -165,32 +205,33 @@ static NSAlert *FMAlert(void) {
     stateBox.translatesAutoresizingMaskIntoConstraints = NO;
     _stateBox = stateBox;
 
-    FMButton *change = [[FMButton alloc] initWithTitle:@"Change Version…" style:FMButtonQuiet target:self action:@selector(changeVersion:)];
-    FMButton *repair = [[FMButton alloc] initWithTitle:@"Repair…" style:FMButtonQuiet target:self action:@selector(repair:)];
-    FMButton *folder = [[FMButton alloc] initWithTitle:@"Open Folder" style:FMButtonQuiet target:self action:@selector(openFolder:)];
-    _renameButton = [[FMButton alloc] initWithTitle:@"Rename…" style:FMButtonQuiet target:self action:@selector(rename:)];
-    _removeButton = [[FMButton alloc] initWithTitle:@"Delete…" style:FMButtonDangerous target:self action:@selector(delete:)];
-    _renameButton.compact = _removeButton.compact = YES;
-    _actions = @[change, repair, _renameButton, _removeButton];
-    _folderButton = folder;
-    NSStackView *tools = [NSStackView stackViewWithViews:@[change, repair, folder]];
-    tools.spacing = 10;
-    tools.distribution = NSStackViewDistributionFillEqually;
+    // A few quick tools by the name. The rest are in the menu under More, and under a right click on the
+    // instance in the sidebar.
+    FMButton *change = [self iconButton:@"change" tip:@"Change Version" action:@selector(changeVersion:)];
+    _folderButton = [self iconButton:@"folder" tip:@"Open Folder" action:@selector(openFolder:)];
+    _moreButton = [self iconButton:@"more" tip:@"More" action:@selector(showMore:)];
+    _actions = @[change];
+    NSStackView *tools = [NSStackView stackViewWithViews:@[change, _folderButton, _moreButton]];
+    tools.spacing = 6;
     tools.translatesAutoresizingMaskIntoConstraints = NO;
+    // The menu for an instance in the sidebar.
+    NSMenu *rowMenu = [NSMenu new];
+    rowMenu.delegate = self;
+    _table.menu = rowMenu;
 
     _updateButton = [[FMButton alloc] initWithTitle:@"Update" style:FMButtonPrimary target:self action:@selector(update:)];
     _updateButton.compact = YES;
     _updateButton.hidden = YES;
 
     NSTextField *logHeader = FMLabel(@"Log", 12, @"Medium", FMDim);
-    _copyButton = [[FMButton alloc] initWithTitle:@"Copy" style:FMButtonQuiet target:self action:@selector(copyLog:)];
-    FMButton *saveLog = [[FMButton alloc] initWithTitle:@"Save…" style:FMButtonQuiet target:self action:@selector(saveLog:)];
-    FMButton *exportDebug = [[FMButton alloc] initWithTitle:@"Export Debug…" style:FMButtonQuiet target:self action:@selector(exportDebug:)];
-    FMButton *clearLog = [[FMButton alloc] initWithTitle:@"Clear" style:FMButtonDangerous target:self action:@selector(clearLog:)];
+    _copyButton = [self iconButton:@"copy" tip:@"Copy the Log" action:@selector(copyLog:)];
+    FMButton *saveLog = [self iconButton:@"save" tip:@"Save the Log…" action:@selector(saveLog:)];
+    FMButton *exportDebug = [self iconButton:@"bug" tip:@"Export Debug…" action:@selector(exportDebug:)];
+    FMButton *clearLog = [self iconButton:@"trash" tip:@"Clear the Log…" action:@selector(clearLog:)];
+    clearLog.style = FMButtonDangerous;
     _logButtons = @[_copyButton, saveLog, exportDebug, clearLog];
-    for (FMButton *button in _logButtons) button.compact = YES;
     NSStackView *logTools = [NSStackView stackViewWithViews:_logButtons];
-    logTools.spacing = 8;
+    logTools.spacing = 6;
     logTools.translatesAutoresizingMaskIntoConstraints = NO;
     NSView *logPanel = FMPanel(FMSurface);
     logPanel.layer.cornerRadius = 8;
@@ -216,10 +257,27 @@ static NSAlert *FMAlert(void) {
     logScroll.translatesAutoresizingMaskIntoConstraints = NO;
     [logPanel addSubview:logScroll];
 
-    _instanceViews = @[_play, _renameButton, _removeButton, tools, logHeader, logTools, logPanel];
+    // Search and errors-only, between the log's name and its buttons.
+    _logSearch = [NSSearchField new];
+    _logSearch.placeholderString = @"Search the log";
+    _logSearch.target = self;
+    _logSearch.action = @selector(logFilterChanged:);
+    _logSearch.sendsSearchStringImmediately = YES;
+    _logSearch.translatesAutoresizingMaskIntoConstraints = NO;
+    _errorsOnly = [NSButton checkboxWithTitle:@"Errors only" target:self action:@selector(logFilterChanged:)];
+    _errorsOnly.translatesAutoresizingMaskIntoConstraints = NO;
+    _logRaw = [NSMutableString string];
 
-    for (NSView *view in @[sidebar, divider, header, scroll, _newButton, _addButton, _title, _subtitle, _renameButton, _removeButton,
-                           _play, _updateButton, stateBox, tools, logHeader, logTools, logPanel]) {
+    _launcherButton = [[FMButton alloc] initWithTitle:@"Update Launcher" style:FMButtonPrimary target:self action:@selector(updateLauncher:)];
+    _launcherButton.compact = YES;
+    _launcherButton.hidden = YES;
+    // Looks for updates to the launcher and to the instance's version. It gives way to the update button.
+    _checkButton = [self iconButton:@"refresh" tip:@"Check for Updates" action:@selector(checkUpdates:)];
+
+    _instanceViews = @[_play, tools, logHeader, _logSearch, _errorsOnly, logTools, logPanel];
+
+    for (NSView *view in @[sidebar, divider, header, scroll, sidebarTools, _launcherButton, _checkButton, _title, _subtitle,
+                           _play, _updateButton, stateBox, tools, logHeader, _logSearch, _errorsOnly, logTools, logPanel]) {
         [content addSubview:view];
     }
     _setup = [FMSetupView new];
@@ -227,6 +285,15 @@ static NSAlert *FMAlert(void) {
     __weak FMWindowController *weakSelf = self;
     _setup.done = ^{ [weakSelf finishSetup]; };
     [content addSubview:_setup];
+    _profilesPage = [FMProfilesView new];
+    _profilesPage.hidden = YES;
+    _profilesPage.launcher = _launcher;
+    _profilesPage.done = ^{ [weakSelf hideProfiles]; };
+    _profilesPage.exportFrom = ^(FMInstance *instance) { [weakSelf exportProfiles:instance]; };
+    _profilesPage.importInto = ^(FMInstance *instance) { [weakSelf importProfiles:instance]; };
+    _profilesPage.deleteProfile = ^(NSString *name, FMInstance *instance) { [weakSelf deleteProfile:name from:instance]; };
+    _profilesPage.runningFolder = ^NSString *{ FMWindowController *me = weakSelf; return me ? me->_runningFolder : nil; };
+    [content addSubview:_profilesPage];
     _stateLeading = [stateBox.leadingAnchor constraintEqualToAnchor:_play.trailingAnchor constant:20];
     NSLayoutXAxisAnchor *left = divider.trailingAnchor;
     [NSLayoutConstraint activateConstraints:@[
@@ -234,6 +301,10 @@ static NSAlert *FMAlert(void) {
         [_setup.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
         [_setup.leadingAnchor constraintEqualToAnchor:divider.trailingAnchor],
         [_setup.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
+        [_profilesPage.topAnchor constraintEqualToAnchor:content.topAnchor],
+        [_profilesPage.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
+        [_profilesPage.leadingAnchor constraintEqualToAnchor:divider.trailingAnchor],
+        [_profilesPage.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
         [sidebar.topAnchor constraintEqualToAnchor:content.topAnchor],
         [sidebar.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
         [sidebar.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
@@ -245,25 +316,25 @@ static NSAlert *FMAlert(void) {
 
         [header.topAnchor constraintEqualToAnchor:content.topAnchor constant:54],
         [header.leadingAnchor constraintEqualToAnchor:sidebar.leadingAnchor constant:24],
+        [_launcherButton.trailingAnchor constraintEqualToAnchor:sidebar.trailingAnchor constant:-16],
+        [_launcherButton.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
+        [_checkButton.trailingAnchor constraintEqualToAnchor:sidebar.trailingAnchor constant:-16],
+        [_checkButton.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
         [scroll.topAnchor constraintEqualToAnchor:header.bottomAnchor constant:10],
         [scroll.leadingAnchor constraintEqualToAnchor:sidebar.leadingAnchor],
         [scroll.trailingAnchor constraintEqualToAnchor:sidebar.trailingAnchor],
-        [scroll.bottomAnchor constraintEqualToAnchor:_newButton.topAnchor constant:-14],
-        [_newButton.leadingAnchor constraintEqualToAnchor:sidebar.leadingAnchor constant:16],
-        [_newButton.trailingAnchor constraintEqualToAnchor:sidebar.trailingAnchor constant:-16],
-        [_newButton.bottomAnchor constraintEqualToAnchor:_addButton.topAnchor constant:-8],
-        [_addButton.leadingAnchor constraintEqualToAnchor:_newButton.leadingAnchor],
-        [_addButton.trailingAnchor constraintEqualToAnchor:_newButton.trailingAnchor],
-        [_addButton.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-18],
+        [scroll.bottomAnchor constraintEqualToAnchor:sidebarTools.topAnchor constant:-14],
+        [sidebarTools.leadingAnchor constraintEqualToAnchor:sidebar.leadingAnchor constant:16],
+        [sidebarTools.trailingAnchor constraintEqualToAnchor:sidebar.trailingAnchor constant:-16],
+        [sidebarTools.heightAnchor constraintEqualToConstant:40],
+        [sidebarTools.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-18],
 
-        // Who it is: the name and version, with the instance's rename and delete beside them.
+        // Who it is: the name and version, with the instance's quick tools beside them.
         [_title.topAnchor constraintEqualToAnchor:content.topAnchor constant:62],
         [_title.leadingAnchor constraintEqualToAnchor:left constant:44],
-        [_title.trailingAnchor constraintLessThanOrEqualToAnchor:_renameButton.leadingAnchor constant:-16],
-        [_removeButton.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-44],
-        [_removeButton.centerYAnchor constraintEqualToAnchor:_title.centerYAnchor],
-        [_renameButton.trailingAnchor constraintEqualToAnchor:_removeButton.leadingAnchor constant:-8],
-        [_renameButton.centerYAnchor constraintEqualToAnchor:_title.centerYAnchor],
+        [_title.trailingAnchor constraintLessThanOrEqualToAnchor:tools.leadingAnchor constant:-16],
+        [tools.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-44],
+        [tools.centerYAnchor constraintEqualToAnchor:_title.centerYAnchor],
         [_subtitle.topAnchor constraintEqualToAnchor:_title.bottomAnchor constant:2],
         [_subtitle.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
         [_subtitle.trailingAnchor constraintLessThanOrEqualToAnchor:content.trailingAnchor constant:-44],
@@ -281,15 +352,17 @@ static NSAlert *FMAlert(void) {
         [_stateDot.heightAnchor constraintEqualToConstant:8],
         [_progress.widthAnchor constraintEqualToAnchor:stateBox.widthAnchor],
 
-        // What to do with it, then its log filling the rest.
-        [tools.topAnchor constraintEqualToAnchor:_play.bottomAnchor constant:22],
-        [tools.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
-        [tools.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-44],
-        [logHeader.topAnchor constraintEqualToAnchor:tools.bottomAnchor constant:22],
+        // Its log, filling the rest: its name, search and buttons, then the text.
+        [logHeader.topAnchor constraintEqualToAnchor:_play.bottomAnchor constant:34],
         [logHeader.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
         [logTools.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-44],
         [logTools.centerYAnchor constraintEqualToAnchor:logHeader.centerYAnchor],
-        [logPanel.topAnchor constraintEqualToAnchor:logHeader.bottomAnchor constant:12],
+        [_errorsOnly.trailingAnchor constraintEqualToAnchor:logTools.leadingAnchor constant:-14],
+        [_errorsOnly.centerYAnchor constraintEqualToAnchor:logHeader.centerYAnchor],
+        [_logSearch.leadingAnchor constraintEqualToAnchor:logHeader.trailingAnchor constant:14],
+        [_logSearch.trailingAnchor constraintEqualToAnchor:_errorsOnly.leadingAnchor constant:-12],
+        [_logSearch.centerYAnchor constraintEqualToAnchor:logHeader.centerYAnchor],
+        [logPanel.topAnchor constraintEqualToAnchor:logTools.bottomAnchor constant:10],
         [logPanel.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
         [logPanel.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-44],
         [logPanel.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-28],
@@ -366,23 +439,28 @@ static NSAlert *FMAlert(void) {
         _subtitle.stringValue = version ? [@"Version " stringByAppendingString:version] : @"Files missing";
     }
     // Setup covers the instance, and the sidebar's buttons stay off until it's done.
-    BOOL ready = supported && instance && _setup.hidden;
+    BOOL ready = supported && instance && _setup.hidden && _profilesPage.hidden;
     for (NSView *view in _instanceViews) view.hidden = !ready;
     _play.title = running ? @"Close" : @"Launch";
     _play.running = running;
     // Launching another instance while one runs asks to close it, so only a closing macro blocks it.
     _play.enabled = ready && !_busy && !_closing;
     for (FMButton *button in _actions) button.enabled = ready && !_busy && !running;
-    _folderButton.enabled = ready && !_busy;
+    _folderButton.enabled = _moreButton.enabled = ready && !_busy;
+    _launcherButton.hidden = !_launcherUpdate;
+    _launcherButton.enabled = !_busy;
+    _checkButton.hidden = _launcherUpdate != nil;
+    _checkButton.enabled = !_busy;
     for (FMButton *button in _logButtons) button.enabled = ready && !_busy;
     FMRelease *update = ready ? [self updateFor:instance] : nil;
     _updateButton.hidden = !update;
     if (update) _updateButton.title = [@"Update to " stringByAppendingString:update.tag];
     _updateButton.enabled = ready && !_busy && !running;
     _newButton.enabled = _addButton.enabled = supported && !_busy && _setup.hidden;
-    // An instance for a copy the user already had only forgets it; the files stay.
-    _removeButton.title = instance.externalPath ? @"Remove…" : @"Delete…";
+    _profilesButton.enabled = supported && _setup.hidden;
+    _profilesPage.busy = _busy;
     [self showState];
+    [self updateStatusItem];
 }
 
 // The newest release that's newer than the instance's version. Betas only count for someone on one, or
@@ -447,6 +525,7 @@ static NSAlert *FMAlert(void) {
 
 - (void)setStatus:(NSString *)message {
     _notice = message;
+    if (!_profilesPage.hidden && message) _profilesPage.note = message;
     [self showState];
 }
 
@@ -620,6 +699,7 @@ static NSAlert *FMAlert(void) {
 }
 
 - (void)showSetup:(id)sender {
+    _profilesPage.hidden = YES;
     _setup.hidden = NO;
     [_setup refreshPermissions];
     [self refresh];
@@ -650,6 +730,7 @@ static NSAlert *FMAlert(void) {
 
 - (void)play:(id)sender {
     FMInstance *instance = [self selected];
+    if (!instance || !_profilesPage.hidden) return;
     if (_task && [_runningFolder isEqualToString:instance.folder]) return [self stop];
     // The macro won't start without its permissions, so Setup comes first.
     if (!_setup.ready) return [self showSetup:nil];
@@ -677,7 +758,9 @@ static NSAlert *FMAlert(void) {
 
 - (void)launch:(FMInstance *)instance {
     __block NSString *python = nil, *addon = nil;
+    BOOL sync = [self syncingProfiles];
     [self work:^BOOL(FMProgress progress, NSError **error) {
+        if (sync) [self->_launcher syncProfilesSkipping:nil];
         NSString *found = nil;
         python = [self->_launcher pythonFor:instance replaceEnvironment:NO addonPath:&found progress:progress error:error];
         addon = found;
@@ -759,13 +842,14 @@ static NSAlert *FMAlert(void) {
     BOOL clean = task.terminationStatus == 0 || task.terminationReason == NSTaskTerminationReasonUncaughtSignal;
     _notice = clean ? nil : @"Stopped with an error. The log shows what happened.";
     [self reloadSelecting:[self selected].folder];
+    [self syncProfiles];
     void (^then)(void) = _afterClose;
     _afterClose = nil;
     if (then) then();
 }
 
 - (BOOL)shouldQuit {
-    if (!_task) return YES;
+    if (!_task || _updatingLauncher) return YES;
     NSAlert *alert = FMAlert();
     alert.messageText = @"Fuzzy Macro is still running";
     alert.informativeText = @"It keeps running after the launcher quits.";
@@ -814,8 +898,10 @@ static NSAlert *FMAlert(void) {
     if (!release) return;
     NSAlert *alert = FMAlert();
     alert.messageText = [NSString stringWithFormat:@"Update “%@” to %@?", instance.name, release.tag];
-    alert.informativeText = [NSString stringWithFormat:@"It's on %@ now.%@ Your profiles and patterns are kept.",
-                             instance.version, release.beta ? @" This is a beta." : @""];
+    alert.informativeText = [NSString stringWithFormat:@"It's on %@ now.%@ Your profiles and patterns are kept.%@",
+                             instance.version, release.beta ? @" This is a beta." : @"",
+                             release.notes.length ? @"\n\nWhat's new:" : @""];
+    if (release.notes.length) alert.accessoryView = FMNotes(release.notes);
     [alert addButtonWithTitle:@"Update"];
     [alert addButtonWithTitle:@"Cancel"];
     [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
@@ -857,8 +943,8 @@ static NSAlert *FMAlert(void) {
     if (!text) return [self alert:@"Nothing to copy" info:@"The log is empty. Launch Fuzzy Macro first."];
     [[NSPasteboard generalPasteboard] clearContents];
     [[NSPasteboard generalPasteboard] setString:text forType:NSPasteboardTypeString];
-    _copyButton.title = @"Copied";
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1.5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ self->_copyButton.title = @"Copy"; });
+    _copyButton.icon = @"check";
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1.5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ self->_copyButton.icon = @"copy"; });
 }
 
 - (void)clearLog:(id)sender {
@@ -948,6 +1034,317 @@ static NSAlert *FMAlert(void) {
     [self reloadSelecting:nil];
 }
 
+#pragma mark - Copies, profiles and checks
+
+// A copy of the instance with its profiles and settings, to try another version beside it.
+- (void)duplicate:(id)sender {
+    FMInstance *instance = [self selected];
+    __block FMInstance *copy = nil;
+    [self work:^BOOL(FMProgress progress, NSError **error) {
+        progress(-1, @"Duplicating");
+        copy = [self->_launcher duplicateInstance:instance error:error];
+        return copy != nil;
+    } done:^(BOOL ok) {
+        if (!ok) return;
+        [self reloadSelecting:copy.folder];
+        [self setStatus:[NSString stringWithFormat:@"Made “%@”.", copy.name]];
+    }];
+}
+
+- (void)healthCheck:(id)sender {
+    FMInstance *instance = [self selected];
+    __block NSArray<NSDictionary *> *checks = nil;
+    [self work:^BOOL(FMProgress progress, NSError **error) {
+        progress(-1, @"Checking");
+        checks = [self->_launcher healthCheckFor:instance];
+        return YES;
+    } done:^(BOOL ok) {
+        NSMutableArray *lines = [NSMutableArray array];
+        BOOL permission = NO, problems = NO;
+        NSArray *names = [FMPermissions() valueForKey:@"name"];
+        for (NSDictionary *check in checks) {
+            BOOL good = [check[@"ok"] boolValue];
+            problems |= !good;
+            permission |= !good && [names containsObject:check[@"name"]];
+            [lines addObject:[NSString stringWithFormat:@"%@  %@: %@", good ? @"OK" : @"Problem", check[@"name"], check[@"detail"]]];
+        }
+        NSAlert *alert = FMAlert();
+        alert.messageText = problems ? @"Something needs attention" : @"Everything looks good";
+        alert.informativeText = [lines componentsJoinedByString:@"\n"];
+        [alert addButtonWithTitle:@"Done"];
+        if (permission) [alert addButtonWithTitle:@"Open Setup"];
+        [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+            if (response == NSAlertSecondButtonReturn) [self showSetup:nil];
+        }];
+    }];
+}
+
+- (BOOL)syncingProfiles {
+    return _profilesPage.syncsAutomatically;
+}
+
+// Brings the instances' profiles together in the background, except the running one's.
+- (void)syncProfiles {
+    if (![self syncingProfiles]) return;
+    NSString *running = _runningFolder;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ [self->_launcher syncProfilesSkipping:running]; });
+}
+
+// The page where profiles are backed up, restored and shared between instances.
+- (void)showProfiles:(id)sender {
+    _profilesPage.note = nil;
+    [_profilesPage reload];
+    _profilesPage.hidden = NO;
+    [self refresh];
+}
+
+- (void)hideProfiles {
+    _profilesPage.hidden = YES;
+    [self refresh];
+    [self pollLog];
+}
+
+- (void)deleteProfile:(NSString *)name from:(FMInstance *)instance {
+    if (_task && [_runningFolder isEqualToString:instance.folder]) {
+        return [self alert:@"Close the macro first" info:[NSString stringWithFormat:@"“%@” is running, so its profiles are in use.", instance.name]];
+    }
+    NSAlert *alert = FMAlert();
+    alert.messageText = [NSString stringWithFormat:@"Delete “%@” from “%@”?", name, instance.name];
+    alert.informativeText = @"The profile moves to the Trash, and this instance stops sharing it. Other instances keep their copies.";
+    [alert addButtonWithTitle:@"Delete"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSAlertFirstButtonReturn) return;
+        NSError *error = nil;
+        if (![self->_launcher deleteProfile:name from:instance error:&error]) return [self alert:@"Couldn't delete the profile" info:error.localizedDescription];
+        self->_profilesPage.note = [NSString stringWithFormat:@"Deleted “%@” from “%@”.", name, instance.name];
+        [self->_profilesPage reload];
+    }];
+}
+
+- (void)exportProfiles:(FMInstance *)instance {
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.nameFieldStringValue = [instance.name stringByAppendingString:@" profiles.zip"];
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSModalResponseOK) return;
+        NSURL *url = panel.URL;
+        [self work:^BOOL(FMProgress progress, NSError **error) {
+            progress(-1, @"Exporting profiles");
+            return [self->_launcher exportProfilesFor:instance to:url.path error:error];
+        } done:^(BOOL ok) {
+            if (!ok) return;
+            [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[url]];
+            [self setStatus:@"Saved the profiles."];
+        }];
+    }];
+}
+
+- (void)importProfiles:(FMInstance *)instance {
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.canChooseFiles = YES;
+    panel.canChooseDirectories = NO;
+    panel.allowedFileTypes = @[@"zip"];
+    panel.message = @"Choose a zip of profiles.";
+    panel.prompt = @"Import";
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSModalResponseOK) return;
+        NSString *zip = panel.URL.path;
+        __block NSString *unpacked = nil;
+        [self work:^BOOL(FMProgress progress, NSError **error) {
+            progress(-1, @"Reading the profiles");
+            unpacked = [self->_launcher unpackProfiles:zip error:error];
+            return unpacked != nil;
+        } done:^(BOOL ok) {
+            if (!ok) return;
+            NSArray *names = [self->_launcher profileNamesIn:unpacked];
+            NSMutableArray *existing = [NSMutableArray array];
+            for (NSString *name in names) {
+                if ([self->_launcher instance:instance hasProfileNamed:name]) [existing addObject:name];
+            }
+            if (!existing.count) return [self finishImport:unpacked into:instance count:names.count];
+            NSAlert *alert = FMAlert();
+            alert.messageText = existing.count == 1 ? @"Replace 1 profile?"
+                                                    : [NSString stringWithFormat:@"Replace %lu profiles?", (unsigned long)existing.count];
+            alert.informativeText = [NSString stringWithFormat:@"%@ already exist%@ in “%@”. The old ones move to the Trash.",
+                                     [existing componentsJoinedByString:@", "], existing.count == 1 ? @"s" : @"", instance.name];
+            [alert addButtonWithTitle:@"Replace"];
+            [alert addButtonWithTitle:@"Cancel"];
+            [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse answer) {
+                if (answer == NSAlertFirstButtonReturn) return [self finishImport:unpacked into:instance count:names.count];
+                [[NSFileManager defaultManager] removeItemAtPath:unpacked error:nil];
+            }];
+        }];
+    }];
+}
+
+- (void)finishImport:(NSString *)unpacked into:(FMInstance *)instance count:(NSUInteger)count {
+    [self work:^BOOL(FMProgress progress, NSError **error) {
+        progress(-1, @"Importing profiles");
+        BOOL ok = [self->_launcher importProfilesFrom:unpacked into:instance error:error];
+        [[NSFileManager defaultManager] removeItemAtPath:unpacked error:nil];
+        return ok;
+    } done:^(BOOL ok) {
+        if (!ok) return;
+        [self setStatus:count == 1 ? @"Imported 1 profile." : [NSString stringWithFormat:@"Imported %lu profiles.", (unsigned long)count]];
+        [self->_profilesPage reload];
+    }];
+}
+
+#pragma mark - Launcher update and menu bar
+
+// Looks for a newer launcher. At startup it's quiet; from the menu it says what it found.
+- (void)checkLauncher:(BOOL)announce {
+    if (_checkingLauncher) return;
+    _checkingLauncher = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSError *error = nil;
+        FMLauncherUpdate *update = [self->_launcher launcherUpdate:&error];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_checkingLauncher = NO;
+            if (update) self->_launcherUpdate = update;
+            [self refresh];
+            if (!announce) return;
+            if (update) return [self updateLauncher:nil];
+            if (error) return [self alert:@"Couldn't check for updates" info:error.localizedDescription];
+            [self alert:@"The launcher is up to date" info:[@"You have version " stringByAppendingString:self->_launcher.launcherVersion]];
+        });
+    });
+}
+
+- (void)checkUpdates:(id)sender {
+    _releases = nil;
+    [self checkForUpdates];
+    [self checkLauncherUpdates:nil];
+}
+
+- (void)checkLauncherUpdates:(id)sender {
+    if (_launcherUpdate) [self updateLauncher:nil];
+    else [self checkLauncher:YES];
+}
+
+- (void)updateLauncher:(id)sender {
+    FMLauncherUpdate *update = _launcherUpdate;
+    if (!update || _busy) return;
+    NSAlert *alert = FMAlert();
+    alert.messageText = [NSString stringWithFormat:@"Update the launcher to %@?", update.version];
+    alert.informativeText = [NSString stringWithFormat:@"It's on %@ now. The launcher restarts when the update is in.%@",
+                             _launcher.launcherVersion, update.notes.length ? @"\n\nWhat's new:" : @""];
+    if (update.notes.length) alert.accessoryView = FMNotes(update.notes);
+    [alert addButtonWithTitle:@"Update"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSAlertFirstButtonReturn) return;
+        [self work:^BOOL(FMProgress progress, NSError **error) {
+            return [self->_launcher installLauncherUpdate:update progress:progress error:error];
+        } done:^(BOOL ok) {
+            if (!ok) return;
+            self->_updatingLauncher = YES;
+            [NSApp terminate:nil];
+        }];
+    }];
+}
+
+- (BOOL)menuBarOn {
+    id on = [_launcher settings][@"menuBar"];
+    return on ? [on boolValue] : YES;
+}
+
+- (void)toggleMenuBar:(id)sender {
+    NSMutableDictionary *settings = [_launcher settings];
+    settings[@"menuBar"] = @(![self menuBarOn]);
+    [_launcher saveSettings:settings];
+    [self updateStatusItem];
+}
+
+- (void)showLauncher:(id)sender {
+    [self showWindow:nil];
+    [self.window deminiaturize:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    SEL action = item.action;
+    if (action == @selector(toggleMenuBar:)) item.state = [self menuBarOn] ? NSControlStateValueOn : NSControlStateValueOff;
+    BOOL ready = _launcher.platform && [self selected] && _setup.hidden && !_busy;
+    if (action == @selector(openFolder:) || action == @selector(healthCheck:)) return ready;
+    // The rest change the instance, so they wait for its macro to close.
+    if (action == @selector(duplicate:) || action == @selector(changeVersion:) ||
+        action == @selector(repair:) || action == @selector(rename:) || action == @selector(delete:)) return ready && ![self selectedRuns];
+    return YES;
+}
+
+#pragma mark - Instance menu
+
+- (FMButton *)iconButton:(NSString *)icon tip:(NSString *)tip action:(SEL)action {
+    FMButton *button = [[FMButton alloc] initWithTitle:@"" style:FMButtonQuiet target:self action:action];
+    button.icon = icon;
+    button.toolTip = tip;
+    return button;
+}
+
+// What can be done with the selected instance. Under More, and under a right click on it in the sidebar.
+- (void)fillInstanceMenu:(NSMenu *)menu {
+    [menu removeAllItems];
+    FMInstance *instance = [self selected];
+    if (!instance) return;
+    void (^add)(NSString *, SEL) = ^(NSString *title, SEL action) {
+        [menu addItemWithTitle:title action:action keyEquivalent:@""].target = self;
+    };
+    add(@"Open Folder", @selector(openFolder:));
+    add(@"Health Check…", @selector(healthCheck:));
+    [menu addItem:[NSMenuItem separatorItem]];
+    add(@"Change Version…", @selector(changeVersion:));
+    add(@"Repair…", @selector(repair:));
+    add(@"Duplicate", @selector(duplicate:));
+    [menu addItem:[NSMenuItem separatorItem]];
+    add(@"Rename…", @selector(rename:));
+    // An instance for a copy the user already had only forgets it; the files stay.
+    add(instance.externalPath ? @"Remove…" : @"Delete…", @selector(delete:));
+}
+
+- (void)showMore:(NSButton *)sender {
+    NSMenu *menu = [NSMenu new];
+    [self fillInstanceMenu:menu];
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSWidth(sender.bounds) - menu.size.width, -4) inView:sender];
+}
+
+// The sidebar's menu is for the instance that was right-clicked, so that one is selected first. While the
+// launcher is busy the selection can't move, and then there is no menu.
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    NSInteger row = _table.clickedRow;
+    if (row >= 0 && row != _table.selectedRow && [self selectionShouldChangeInTableView:_table]) {
+        [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:row] byExtendingSelection:NO];
+    }
+    if (row < 0 || row != _table.selectedRow) return [menu removeAllItems];
+    [self fillInstanceMenu:menu];
+}
+
+// What the macro is doing, in the menu bar: a dot that's green when it's running and honey while it changes.
+- (void)updateStatusItem {
+    if (![self menuBarOn]) {
+        if (_statusItem) [[NSStatusBar systemStatusBar] removeStatusItem:_statusItem];
+        _statusItem = nil;
+        return;
+    }
+    if (!_statusItem) _statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+    NSString *word = _task ? [self runWord] : @"Idle";
+    NSColor *dot = !_task ? [NSColor secondaryLabelColor] : [self runSettled] ? FMLive : FMHoney;
+    NSMutableAttributedString *title = [[NSMutableAttributedString alloc] initWithString:@"●" attributes:@{NSForegroundColorAttributeName: dot}];
+    [title appendAttributedString:[[NSAttributedString alloc] initWithString:[@" " stringByAppendingString:word]]];
+    [title addAttribute:NSFontAttributeName value:[NSFont menuBarFontOfSize:0] range:NSMakeRange(0, title.length)];
+    _statusItem.button.attributedTitle = title;
+
+    NSMenu *menu = [NSMenu new];
+    NSString *line = _task ? [NSString stringWithFormat:@"%@ — %@", [self instanceInFolder:_runningFolder].name ?: @"Fuzzy Macro", word]
+                           : @"Nothing running";
+    NSMenuItem *info = [menu addItemWithTitle:line action:nil keyEquivalent:@""];
+    info.enabled = NO;
+    [menu addItem:[NSMenuItem separatorItem]];
+    [menu addItemWithTitle:@"Show Launcher" action:@selector(showLauncher:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"Show Status in Menu Bar" action:@selector(toggleMenuBar:) keyEquivalent:@""].target = self;
+    _statusItem.menu = menu;
+}
+
 #pragma mark - Log and window
 
 - (void)tick:(NSTimer *)timer {
@@ -1015,7 +1412,6 @@ static NSAlert *FMAlert(void) {
     BOOL fresh = ![instance.folder isEqualToString:_logFolder] || size < _logOffset;
     if (!fresh && size == _logOffset) return;
 
-    NSTextStorage *storage = _logView.textStorage;
     NSScrollView *scroll = _logView.enclosingScrollView;
     [self fitLog];
     BOOL atEnd = fresh || NSMaxY(scroll.documentVisibleRect) >= NSMaxY(_logView.bounds) - 20;
@@ -1027,25 +1423,75 @@ static NSAlert *FMAlert(void) {
         _logOffset = 0;
     }
     _logFolder = instance.folder;
-    NSColor *color = FMText;
-    if (!text.length && fresh) {
-        text = @"Nothing logged yet.";
-        color = FMDim;
-        _logEmpty = YES;
-    } else if (_logEmpty && text.length) {
-        fresh = YES;
-        _logEmpty = NO;
-    }
-    NSAttributedString *added = [[NSAttributedString alloc] initWithString:text attributes:@{
-        NSFontAttributeName: [NSFont userFixedPitchFontOfSize:11.5], NSForegroundColorAttributeName: color}];
-    if (fresh) [storage setAttributedString:added];
-    else [storage appendAttributedString:added];
+    BOOL wasEmpty = !_logRaw.length;
+    if (fresh) [_logRaw setString:text];
+    else [_logRaw appendString:text];
     // Keep the view light: drop the oldest quarter once the log grows past 400K characters.
-    if (storage.length > 400000) [storage deleteCharactersInRange:NSMakeRange(0, 100000)];
+    BOOL trimmed = _logRaw.length > 400000;
+    if (trimmed) [_logRaw deleteCharactersInRange:NSMakeRange(0, 100000)];
+    if (fresh || trimmed || wasEmpty || [self logFiltered]) return [self showLog:atEnd];
+    [_logView.textStorage appendAttributedString:[self logText:text color:FMText]];
     if (atEnd) {
         [self fitLog];
-        [_logView scrollRangeToVisible:NSMakeRange(storage.length, 0)];
+        [_logView scrollRangeToVisible:NSMakeRange(_logView.textStorage.length, 0)];
     }
+}
+
+- (NSAttributedString *)logText:(NSString *)text color:(NSColor *)color {
+    return [[NSAttributedString alloc] initWithString:text attributes:@{
+        NSFontAttributeName: [NSFont userFixedPitchFontOfSize:11.5], NSForegroundColorAttributeName: color}];
+}
+
+- (BOOL)logFiltered {
+    return _errorsOnly.state == NSControlStateValueOn || _logSearch.stringValue.length > 0;
+}
+
+// The log's lines that match the search and, with Errors only, that are errors. A traceback counts whole:
+// its indented lines and the line after them that names the exception.
+- (NSString *)filteredLog {
+    if (![self logFiltered]) return _logRaw;
+    NSString *query = _logSearch.stringValue;
+    BOOL errorsOnly = _errorsOnly.state == NSControlStateValueOn;
+    NSArray *keywords = @[@"error", @"exception", @"traceback", @"failed", @"critical", @"fatal"];
+    NSMutableString *kept = [NSMutableString string];
+    __block BOOL inTraceback = NO;
+    [_logRaw enumerateLinesUsingBlock:^(NSString *line, BOOL *stop) {
+        BOOL keep = YES;
+        if (errorsOnly) {
+            if (inTraceback) {
+                inTraceback = [line hasPrefix:@" "] || [line hasPrefix:@"\t"];
+            } else {
+                keep = NO;
+                for (NSString *keyword in keywords) {
+                    if ([line rangeOfString:keyword options:NSCaseInsensitiveSearch].length) { keep = YES; break; }
+                }
+                inTraceback = keep && [line rangeOfString:@"Traceback" options:NSCaseInsensitiveSearch].length;
+            }
+        }
+        if (keep && query.length && ![line rangeOfString:query options:NSCaseInsensitiveSearch].length) keep = NO;
+        if (keep) [kept appendFormat:@"%@\n", line];
+    }];
+    return kept;
+}
+
+// Draws the log with the search and Errors only applied. Stays where it is unless it was at the end.
+- (void)showLog:(BOOL)atEnd {
+    NSScrollView *scroll = _logView.enclosingScrollView;
+    NSPoint origin = scroll.documentVisibleRect.origin;
+    NSString *text = [self filteredLog];
+    NSColor *color = FMText;
+    if (!text.length) {
+        text = _logRaw.length ? @"No matching lines." : @"Nothing logged yet.";
+        color = FMDim;
+    }
+    [_logView.textStorage setAttributedString:[self logText:text color:color]];
+    [self fitLog];
+    if (atEnd) [_logView scrollRangeToVisible:NSMakeRange(_logView.textStorage.length, 0)];
+    else [_logView scrollPoint:origin];
+}
+
+- (void)logFilterChanged:(id)sender {
+    [self showLog:YES];
 }
 
 // The text view only grows to its text some time after the text changes, which would leave a scroll

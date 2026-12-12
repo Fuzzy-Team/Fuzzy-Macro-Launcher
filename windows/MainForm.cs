@@ -7,6 +7,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -21,12 +22,26 @@ namespace FuzzyMacroLauncher
         // Offered when a newer version than the instance's is out.
         bool checking;
         readonly InstanceList list;
-        readonly FlatButton newButton, addButton;
-        readonly FlatButton renameButton, removeButton;
+        readonly FlatButton newButton, addButton, profilesButton;
+        // Profiles and how instances share them, over the instance's side of the window while it shows.
+        readonly ProfilesPage profilesPage;
         readonly FlatButton play;
         readonly FlatButton updateButton;
-        readonly FlatButton openFolder;
+        readonly FlatButton openFolder, moreButton;
         readonly FlatButton copyButton;
+        // Right-click an instance, or the more button, for the rest of what it can do.
+        readonly ContextMenuStrip instanceMenu = Theme.Menu();
+        readonly ToolStripMenuItem deleteItem = new ToolStripMenuItem();
+        readonly ToolTip tips = new ToolTip();
+        // Offered when a newer launcher is out. Once its update is in, closing doesn't ask.
+        readonly FlatButton launcherButton, checkButton;
+        readonly Panel launcherHolder;
+        LauncherRelease launcherUpdate;
+        bool updatingLauncher, checkingLauncher;
+        // Search and errors-only over the log. logRaw is the log's text before they apply.
+        readonly TextBox logSearch;
+        readonly CheckBox errorsOnly;
+        readonly StringBuilder logRaw = new StringBuilder();
         readonly Panel playRow;
         readonly Panel subtitleRow;
         readonly Label title;
@@ -61,7 +76,9 @@ namespace FuzzyMacroLauncher
         Action afterClose;
         string logFolder;
         long logOffset;
-        bool logEmpty;
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, string lParam);
 
         public MainForm()
         {
@@ -86,31 +103,54 @@ namespace FuzzyMacroLauncher
             };
             list.DrawItem += DrawInstance;
             list.SelectedIndexChanged += (s, e) => SelectionChanged();
-            newButton = new FlatButton("+  New Instance", ButtonKind.Quiet) { Dock = DockStyle.Bottom, Height = 42 };
+            newButton = new FlatButton("", ButtonKind.Quiet) { Glyph = "\uE710", Dock = DockStyle.Fill, Margin = new Padding(0, 0, 8, 0) };
             newButton.Click += (s, e) => NewInstance();
+            addButton = new FlatButton("", ButtonKind.Quiet) { Glyph = "\uE896", Dock = DockStyle.Fill, Margin = new Padding(0, 0, 8, 0) };
+            addButton.Click += (s, e) => AddExisting();
+            profilesButton = new FlatButton("", ButtonKind.Quiet) { Glyph = "\uE77B", Dock = DockStyle.Fill, Margin = new Padding(0) };
+            profilesButton.Click += (s, e) => ShowProfiles();
+            tips.SetToolTip(newButton, "New Instance");
+            tips.SetToolTip(addButton, "Add an Existing Fuzzy Macro…");
+            tips.SetToolTip(profilesButton, "Profiles");
+            var sidebarTools = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 40, ColumnCount = 3, RowCount = 1 };
+            for (int i = 0; i < 3; i++) sidebarTools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 3));
+            sidebarTools.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            sidebarTools.Controls.Add(newButton, 0, 0);
+            sidebarTools.Controls.Add(addButton, 1, 0);
+            sidebarTools.Controls.Add(profilesButton, 2, 0);
             var heading = new Label
             {
                 Text = "Instances",
-                Dock = DockStyle.Top,
-                Height = 44,
                 ForeColor = Theme.Dim,
                 Font = Theme.Type("Medium", 9),
                 TextAlign = ContentAlignment.BottomLeft,
                 Padding = new Padding(8, 0, 0, 8),
             };
             var sidebar = new Panel { Dock = DockStyle.Left, Width = 250, BackColor = Theme.Surface, Padding = new Padding(12, 14, 12, 16) };
-            addButton = new FlatButton("Add Existing…", ButtonKind.Quiet) { Dock = DockStyle.Bottom, Height = 42 };
-            addButton.Click += (s, e) => AddExisting();
             sidebar.Controls.Add(list);
             sidebar.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 14, BackColor = Theme.Surface });
-            sidebar.Controls.Add(newButton);
-            sidebar.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 8, BackColor = Theme.Surface });
-            sidebar.Controls.Add(addButton);
-            sidebar.Controls.Add(heading);
+            sidebar.Controls.Add(sidebarTools);
+            // The heading, with the launcher's update at its right when there is one.
+            launcherButton = new FlatButton("Update Launcher", ButtonKind.Primary) { Size = new Size(124, 28), Location = new Point(0, 10) };
+            launcherButton.Font = Theme.Type("SemiBold", 9.5f);
+            launcherButton.Click += (s, e) => UpdateLauncher();
+            // Looks for updates to the launcher and to the instance's version. It gives way to the update button.
+            checkButton = new FlatButton("", ButtonKind.Quiet) { Glyph = "\uE72C", Size = new Size(38, 30), Location = new Point(86, 9) };
+            checkButton.Click += (s, e) => CheckUpdates();
+            tips.SetToolTip(checkButton, "Check for Updates");
+            launcherHolder = new Panel { Dock = DockStyle.Right, Width = 124 };
+            launcherHolder.Controls.Add(launcherButton);
+            launcherHolder.Controls.Add(checkButton);
+            heading.Dock = DockStyle.Fill;
+            var headingRow = new Panel { Dock = DockStyle.Top, Height = 44 };
+            headingRow.Controls.Add(heading);
+            headingRow.Controls.Add(launcherHolder);
+            sidebar.Controls.Add(headingRow);
             list.BringToFront();
             var divider = new Panel { Dock = DockStyle.Left, Width = 1, BackColor = Theme.Border };
 
-            // Who it is: the name, with the instance's rename and delete beside it.
+            // Who it is: the name, with icons for its most used tools beside it. The rest are in the more menu,
+            // which is also what a right-click on the instance opens.
             title = new Label
             {
                 Dock = DockStyle.Fill,
@@ -119,18 +159,43 @@ namespace FuzzyMacroLauncher
                 TextAlign = ContentAlignment.MiddleLeft,
                 AutoEllipsis = true,
             };
-            renameButton = new FlatButton("Rename…", ButtonKind.Quiet) { Size = new Size(92, 32), Location = new Point(0, 10) };
-            renameButton.Click += (s, e) => RenameInstance();
-            removeButton = new FlatButton("Delete…", ButtonKind.Danger) { Size = new Size(92, 32), Location = new Point(100, 10) };
-            removeButton.Click += (s, e) => DeleteInstance();
-            actions.Add(renameButton);
-            actions.Add(removeButton);
-            var renameHolder = new Panel { Dock = DockStyle.Right, Width = 192 };
-            renameHolder.Controls.Add(renameButton);
-            renameHolder.Controls.Add(removeButton);
+            var toolHolder = new Panel { Dock = DockStyle.Right, Width = 132 };
+            actions.Add(AddIcon(toolHolder, 0, "\uE8AB", "Change Version…", ChangeVersion));
+            openFolder = AddIcon(toolHolder, 1, "\uE8B7", "Open Folder", () => Process.Start("explorer.exe", "\"" + Selected.MacroPath + "\""));
+            moreButton = AddIcon(toolHolder, 2, "\uE712", "More", null);
+            moreButton.Click += (s, e) => instanceMenu.Show(moreButton, new Point(moreButton.Width - instanceMenu.PreferredSize.Width, moreButton.Height + 2));
             var titleRow = new Panel { Dock = DockStyle.Top, Height = 52 };
             titleRow.Controls.Add(title);
-            titleRow.Controls.Add(renameHolder);
+            titleRow.Controls.Add(toolHolder);
+
+            AddMenuItem("Open Folder", () => Process.Start("explorer.exe", "\"" + Selected.MacroPath + "\""), false);
+            AddMenuItem("Health Check…", HealthCheck, false);
+            instanceMenu.Items.Add(new ToolStripSeparator());
+            AddMenuItem("Change Version…", ChangeVersion, true);
+            AddMenuItem("Repair…", Repair, true);
+            AddMenuItem("Duplicate", DuplicateInstance, true);
+            instanceMenu.Items.Add(new ToolStripSeparator());
+            AddMenuItem("Rename…", RenameInstance, true);
+            deleteItem.Click += (s, e) => DeleteInstance();
+            deleteItem.Tag = true;
+            instanceMenu.Items.Add(deleteItem);
+            instanceMenu.Opening += (s, e) =>
+            {
+                bool ready = Selected != null && !busy;
+                if (!ready) { e.Cancel = true; return; }
+                // An instance for a copy the user already had only forgets it; the files stay.
+                deleteItem.Text = Selected.ExternalPath != null ? "Remove…" : "Delete…";
+                foreach (ToolStripItem item in instanceMenu.Items)
+                    if (item is ToolStripMenuItem) item.Enabled = !(item.Tag is bool) || !SelectedRuns;
+            };
+            list.MouseDown += (s, e) =>
+            {
+                if (e.Button != MouseButtons.Right || !list.Enabled) return;
+                int row = list.IndexFromPoint(e.Location);
+                if (row < 0) return;
+                list.SelectedIndex = row;
+                instanceMenu.Show(list, e.Location);
+            };
 
             // Its version, with the update when there is one.
             subtitle = new Label
@@ -166,31 +231,30 @@ namespace FuzzyMacroLauncher
             playRow.Controls.Add(progress);
             playRow.Resize += (s, e) => LayoutState();
 
-            // What to do with it.
-            var tools = new TableLayoutPanel { Dock = DockStyle.Top, Height = 52, ColumnCount = 3, RowCount = 1 };
-            for (int i = 0; i < 3; i++) tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 3));
-            tools.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            actions.Add(AddTool(tools, 0, "Change Version…", ChangeVersion));
-            actions.Add(AddTool(tools, 1, "Repair…", Repair));
-            openFolder = AddTool(tools, 2, "Open Folder", () => Process.Start("explorer.exe", "\"" + Selected.MacroPath + "\""));
-
-            // Its log, filling the rest.
-            var logLabel = new Label { Text = "Log", AutoSize = true, ForeColor = Theme.Dim, Font = Theme.Type("Medium", 9), Location = new Point(0, 15) };
-            copyButton = AddLogButton("Copy", ButtonKind.Quiet, 76, CopyLog);
-            AddLogButton("Save…", ButtonKind.Quiet, 80, SaveLog);
-            AddLogButton("Export Debug…", ButtonKind.Quiet, 140, ExportDebug);
-            AddLogButton("Clear", ButtonKind.Danger, 76, ClearLog);
-            var logTools = new Panel { Dock = DockStyle.Right, Width = 396 };
-            int x = 0;
-            foreach (var button in logButtons)
-            {
-                button.Location = new Point(x, 7);
-                x += button.Width + 8;
-                logTools.Controls.Add(button);
-            }
-            var logHeader = new Panel { Dock = DockStyle.Top, Height = 44 };
-            logHeader.Controls.Add(logLabel);
-            logHeader.Controls.Add(logTools);
+            // Its log, filling the rest. Above it: the search and errors-only, then copy, save, export and clear.
+            var logLabel = new Label { Text = "Log", AutoSize = true, ForeColor = Theme.Dim, Font = Theme.Type("Medium", 9), Anchor = AnchorStyles.Left };
+            var logTools = new Panel { Width = 4 * 38 + 3 * 6, Height = 30, Margin = new Padding(0), Anchor = AnchorStyles.Right };
+            copyButton = AddLogIcon(logTools, 0, "\uE8C8", "Copy Log", ButtonKind.Quiet, CopyLog);
+            AddLogIcon(logTools, 1, "\uE74E", "Save Log…", ButtonKind.Quiet, SaveLog);
+            AddLogIcon(logTools, 2, "\uEBE8", "Export Debug…", ButtonKind.Quiet, ExportDebug);
+            AddLogIcon(logTools, 3, "\uE74D", "Clear Log", ButtonKind.Danger, ClearLog);
+            logSearch = new TextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(16, 0, 12, 0) };
+            logSearch.HandleCreated += (s, e) => SendMessage(logSearch.Handle, 0x1501, (IntPtr)1, "Search the log");
+            logSearch.TextChanged += (s, e) => ShowLog();
+            errorsOnly = new CheckBox { Text = "Errors only", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 16, 0) };
+            errorsOnly.CheckedChanged += (s, e) => ShowLog();
+            var logHeader = new TableLayoutPanel { Dock = DockStyle.Top, Height = 44, ColumnCount = 4, RowCount = 1 };
+            logHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            logHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            logHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            logHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            logHeader.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            logHeader.Controls.Add(logLabel, 0, 0);
+            logHeader.Controls.Add(logSearch, 1, 0);
+            logHeader.Controls.Add(errorsOnly, 2, 0);
+            logHeader.Controls.Add(logTools, 3, 0);
+            Theme.Dress(logHeader);
+            logLabel.ForeColor = Theme.Dim;
             logBox = new TextBox
             {
                 Dock = DockStyle.Fill,
@@ -206,16 +270,22 @@ namespace FuzzyMacroLauncher
             var logPanel = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Border, Padding = new Padding(1) };
             logPanel.Controls.Add(logBox);
 
-            instanceViews.AddRange(new Control[] { play, renameHolder, tools, logHeader, logPanel });
+            instanceViews.AddRange(new Control[] { play, toolHolder, logHeader, logPanel });
 
             var main = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Background, Padding = new Padding(44, 40, 44, 24) };
             main.Controls.Add(logPanel);
             main.Controls.Add(logHeader);
-            main.Controls.Add(tools);
             main.Controls.Add(playRow);
             main.Controls.Add(subtitleRow);
             main.Controls.Add(titleRow);
+            profilesPage = new ProfilesPage(launcher);
+            profilesPage.Done = HideProfiles;
+            profilesPage.ExportFrom = ExportProfiles;
+            profilesPage.ImportInto = ImportProfiles;
+            profilesPage.DeleteProfile = DeleteProfileFrom;
+            profilesPage.RunningFolder = () => runningFolder;
             Controls.Add(main);
+            Controls.Add(profilesPage);
             Controls.Add(divider);
             Controls.Add(sidebar);
             main.BringToFront();
@@ -239,6 +309,7 @@ namespace FuzzyMacroLauncher
             LayoutState();
             FindExisting();
             CheckForUpdates();
+            CheckLauncher();
             ticker.Start();
         }
 
@@ -248,20 +319,29 @@ namespace FuzzyMacroLauncher
             Theme.DarkTitleBar(this);
         }
 
-        FlatButton AddTool(TableLayoutPanel grid, int column, string text, Action action)
+        // An icon button in a row of them, with a tooltip. A null action leaves the click to the caller.
+        FlatButton AddIcon(Control row, int column, string glyph, string tip, Action action, ButtonKind kind = ButtonKind.Quiet, int top = 11)
         {
-            var button = new FlatButton(text, ButtonKind.Quiet) { Dock = DockStyle.Fill, Margin = new Padding(0, 6, column < 2 ? 10 : 0, 6) };
-            button.Click += (s, e) => action();
-            grid.Controls.Add(button, column, 0);
+            var button = new FlatButton("", kind) { Glyph = glyph, Size = new Size(38, 30), Location = new Point(column * 44, top) };
+            if (action != null) button.Click += (s, e) => action();
+            tips.SetToolTip(button, tip);
+            row.Controls.Add(button);
             return button;
         }
 
-        FlatButton AddLogButton(string text, ButtonKind kind, int width, Action action)
+        FlatButton AddLogIcon(Control row, int column, string glyph, string tip, ButtonKind kind, Action action)
         {
-            var button = new FlatButton(text, kind) { Size = new Size(width, 30) };
-            button.Click += (s, e) => action();
+            var button = AddIcon(row, column, glyph, tip, action, kind, 0);
             logButtons.Add(button);
             return button;
+        }
+
+        void AddMenuItem(string text, Action action, bool changes)
+        {
+            var item = new ToolStripMenuItem(text);
+            item.Click += (s, e) => action();
+            if (changes) item.Tag = true;
+            instanceMenu.Items.Add(item);
         }
 
         // Runs on the UI thread, and does nothing once the window is gone.
@@ -344,15 +424,17 @@ namespace FuzzyMacroLauncher
             // Launching another instance while one runs asks to close it, so only a closing macro blocks it.
             play.Enabled = ready && !busy && !closing;
             foreach (var button in actions) button.Enabled = ready && !busy && !isRunning;
-            openFolder.Enabled = ready && !busy;
+            openFolder.Enabled = moreButton.Enabled = ready && !busy;
+            launcherButton.Visible = launcherUpdate != null;
+            checkButton.Visible = launcherUpdate == null;
+            launcherButton.Enabled = checkButton.Enabled = !busy;
             foreach (var button in logButtons) button.Enabled = ready && !busy;
             var update = ready ? UpdateFor(instance) : null;
             updateButton.Visible = update != null;
             if (update != null) updateButton.Text = "Update to " + update.Tag;
             updateButton.Enabled = ready && !busy && !isRunning;
             newButton.Enabled = addButton.Enabled = !busy;
-            // An instance for a copy the user already had only forgets it; the files stay.
-            removeButton.Text = ready && instance.ExternalPath != null ? "Remove…" : "Delete…";
+            profilesPage.Busy = busy;
             list.Enabled = !busy;
             list.Invalidate();
             LayoutSubtitle();
@@ -469,6 +551,7 @@ namespace FuzzyMacroLauncher
         void SetStatus(string message)
         {
             notice = message;
+            if (profilesPage.Visible && message != null) profilesPage.Note = message;
             ShowState();
         }
 
@@ -751,7 +834,12 @@ namespace FuzzyMacroLauncher
         void Launch(Instance instance)
         {
             string python = null, addon = null;
-            Work(report => python = launcher.PythonFor(instance, false, report, out addon), ok =>
+            bool sync = SyncingProfiles;
+            Work(report =>
+            {
+                if (sync) launcher.SyncProfiles(null);
+                python = launcher.PythonFor(instance, false, report, out addon);
+            }, ok =>
             {
                 if (ok) Start(instance, python, addon);
             });
@@ -859,6 +947,7 @@ namespace FuzzyMacroLauncher
             macroState = -1;
             notice = wasClosing || code == 0 ? null : "Stopped with an error. The log shows what happened.";
             Reload(Selected != null ? Selected.Folder : null);
+            SyncProfiles();
             var then = afterClose;
             afterClose = null;
             if (then != null) then();
@@ -909,7 +998,7 @@ namespace FuzzyMacroLauncher
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            if (running != null && e.CloseReason == CloseReason.UserClosing)
+            if (running != null && !updatingLauncher && e.CloseReason == CloseReason.UserClosing)
             {
                 var answer = MessageBox.Show(this, "Fuzzy Macro keeps running after the launcher closes.", "Fuzzy Macro is still running",
                     MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
@@ -935,12 +1024,226 @@ namespace FuzzyMacroLauncher
             var instance = Selected;
             var release = UpdateFor(instance);
             if (release == null) return;
+            var notes = release.Notes.Trim();
             var choice = Dialogs.Choose(this, "Update “" + instance.Name + "” to " + release.Tag + "?",
-                "It's on " + instance.Version + " now." + (release.Beta ? " This is a beta." : "") + " Your profiles and patterns are kept.", "Update", "Cancel");
+                "It's on " + instance.Version + " now." + (release.Beta ? " This is a beta." : "") + " Your profiles and patterns are kept."
+                + (notes.Length > 0 ? "\n\nWhat's new:" : ""), new DialogOptions { Details = notes }, "Update", "Cancel");
             if (choice != 0) return;
             Work(report => launcher.InstallRelease(release.Tag, instance, report), ok =>
             {
                 if (ok) SetStatus("Updated to " + release.Tag + ".");
+            });
+        }
+
+        // Looks for a newer launcher quietly, once the window is up. Offline just means no update shows.
+        // Looks for a newer launcher. At startup it's quiet; from the button it says what it found.
+        void CheckLauncher(bool announce = false)
+        {
+            if (checkingLauncher) return;
+            checkingLauncher = true;
+            var thread = new Thread(() =>
+            {
+                LauncherRelease found = null;
+                string problem = null;
+                try { found = launcher.CheckLauncher(); }
+                catch (Exception e) { problem = e.Message; }
+                Post(() =>
+                {
+                    checkingLauncher = false;
+                    if (found != null) launcherUpdate = found;
+                    RefreshView();
+                    if (!announce) return;
+                    if (found != null) UpdateLauncher();
+                    else if (problem != null) Dialogs.Choose(this, "Couldn't check for updates", problem, "OK");
+                    else Dialogs.Choose(this, "The launcher is up to date", "You have version " + Launcher.LauncherVersion, "OK");
+                });
+            });
+            thread.IsBackground = true;
+            thread.Start();
+        }
+
+        void CheckUpdates()
+        {
+            releases = null;
+            CheckForUpdates();
+            CheckLauncher(true);
+        }
+
+        void UpdateLauncher()
+        {
+            var update = launcherUpdate;
+            if (update == null || busy) return;
+            var notes = update.Notes.Trim();
+            var choice = Dialogs.Choose(this, "Update the launcher to " + update.Version + "?",
+                "It's on " + Launcher.LauncherVersion + " now. The launcher restarts when the update is in." + (notes.Length > 0 ? "\n\nWhat's new:" : ""),
+                new DialogOptions { Details = notes }, "Update", "Cancel");
+            if (choice != 0) return;
+            string exe = null;
+            Work(report => exe = launcher.InstallLauncher(update, report), ok =>
+            {
+                if (!ok) return;
+                updatingLauncher = true;
+                try { Process.Start(exe); }
+                catch (Exception e)
+                {
+                    updatingLauncher = false;
+                    MessageBox.Show(this, e.Message, "The launcher couldn't restart", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                // After this work's own cleanup, which touches the window.
+                Post(Close);
+            });
+        }
+
+        // A copy of the instance with its profiles and settings, to try another version beside it.
+        void DuplicateInstance()
+        {
+            var instance = Selected;
+            Instance copy = null;
+            Work(report =>
+            {
+                report(-1, "Duplicating");
+                copy = launcher.DuplicateInstance(instance);
+            }, ok =>
+            {
+                if (!ok) return;
+                Reload(copy.Folder);
+                SetStatus("Made “" + copy.Name + "”.");
+            });
+        }
+
+        void HealthCheck()
+        {
+            var instance = Selected;
+            List<Check> checks = null;
+            Work(report =>
+            {
+                report(-1, "Checking");
+                checks = launcher.HealthCheck(instance);
+            }, ok =>
+            {
+                if (!ok) return;
+                var lines = checks.Select(c => (c.Ok ? "OK" : "Problem") + "  " + c.Name + ": " + c.Detail);
+                Dialogs.Choose(this, checks.All(c => c.Ok) ? "Everything looks good" : "Something needs attention", string.Join("\n", lines), "Done");
+            });
+        }
+
+        bool SyncingProfiles
+        {
+            get { return profilesPage.SyncsAutomatically; }
+        }
+
+        // Brings the instances' profiles together in the background, except the running one's.
+        void SyncProfiles()
+        {
+            if (!SyncingProfiles) return;
+            var skip = runningFolder;
+            var thread = new Thread(() =>
+            {
+                try { launcher.SyncProfiles(skip); }
+                catch (Exception) { }
+            });
+            thread.IsBackground = true;
+            thread.Start();
+        }
+
+        // The page where profiles are backed up, restored and shared between instances.
+        void ShowProfiles()
+        {
+            profilesPage.Note = null;
+            profilesPage.Reload();
+            profilesPage.BringToFront();
+            profilesPage.Visible = true;
+        }
+
+        void HideProfiles()
+        {
+            profilesPage.Visible = false;
+        }
+
+        void DeleteProfileFrom(string name, Instance instance)
+        {
+            if (running != null && runningFolder == instance.Folder)
+            {
+                Dialogs.Choose(this, "Close the macro first", "“" + instance.Name + "” is running, so its profiles are in use.", "OK");
+                return;
+            }
+            var choice = Dialogs.Choose(this, "Delete “" + name + "” from “" + instance.Name + "”?",
+                "The profile moves to the Recycle Bin, and this instance stops sharing it. Other instances keep their copies.", "Delete", "Cancel");
+            if (choice != 0) return;
+            try { launcher.DeleteProfile(name, instance); }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                Dialogs.Choose(this, "Couldn't delete the profile", e.Message, "OK");
+                return;
+            }
+            profilesPage.Note = "Deleted “" + name + "” from “" + instance.Name + "”.";
+            profilesPage.Reload();
+        }
+
+        void ExportProfiles(Instance instance)
+        {
+            using (var dialog = new SaveFileDialog { FileName = FileSafe(instance.Name) + " profiles.zip", Filter = "Zip file (*.zip)|*.zip" })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                var path = dialog.FileName;
+                Work(report =>
+                {
+                    report(-1, "Exporting profiles");
+                    launcher.ExportProfiles(instance, path);
+                }, ok =>
+                {
+                    if (!ok) return;
+                    Process.Start("explorer.exe", "/select,\"" + path + "\"");
+                    SetStatus("Saved the profiles.");
+                });
+            }
+        }
+
+        void ImportProfiles(Instance instance)
+        {
+            using (var dialog = new OpenFileDialog { Title = "Choose a zip of profiles", Filter = "Zip file (*.zip)|*.zip" })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                var zip = dialog.FileName;
+                string unpacked = null;
+                Work(report =>
+                {
+                    report(-1, "Reading the profiles");
+                    unpacked = launcher.UnpackProfiles(zip);
+                }, ok =>
+                {
+                    if (!ok) return;
+                    var names = launcher.ProfileNames(unpacked);
+                    var existing = names.Where(name => launcher.HasProfile(instance, name)).ToList();
+                    if (existing.Count > 0)
+                    {
+                        var choice = Dialogs.Choose(this, existing.Count == 1 ? "Replace 1 profile?" : "Replace " + existing.Count + " profiles?",
+                            string.Join(", ", existing) + (existing.Count == 1 ? " already exists in “" : " already exist in “") + instance.Name
+                            + "”. The old ones move to the Recycle Bin.", "Replace", "Cancel");
+                        if (choice != 0)
+                        {
+                            Directory.Delete(unpacked, true);
+                            return;
+                        }
+                    }
+                    FinishImport(unpacked, instance, names.Count);
+                });
+            }
+        }
+
+        void FinishImport(string unpacked, Instance instance, int count)
+        {
+            Work(report =>
+            {
+                report(-1, "Importing profiles");
+                try { launcher.ImportProfiles(unpacked, instance); }
+                finally { Directory.Delete(unpacked, true); }
+            }, ok =>
+            {
+                if (!ok) return;
+                SetStatus(count == 1 ? "Imported 1 profile." : "Imported " + count + " profiles.");
+                profilesPage.Reload();
             });
         }
 
@@ -1009,12 +1312,12 @@ namespace FuzzyMacroLauncher
                 MessageBox.Show(this, e.Message, "Couldn't copy the log", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
-            copyButton.Text = "Copied";
+            copyButton.Glyph = "\uE73E";
             var timer = new System.Windows.Forms.Timer { Interval = 1500 };
             timer.Tick += (s, e) =>
             {
                 timer.Dispose();
-                copyButton.Text = "Copy";
+                copyButton.Glyph = "\uE8C8";
             };
             timer.Start();
         }
@@ -1166,25 +1469,75 @@ namespace FuzzyMacroLauncher
                 logOffset = 0;
             }
             logFolder = instance.Folder;
-            var color = Theme.Text;
-            if (text.Length == 0 && fresh)
+            bool wasEmpty = logRaw.Length == 0;
+            if (fresh) logRaw.Clear();
+            logRaw.Append(text);
+            // Keep the view light: drop the oldest quarter once the log grows past 400K characters.
+            bool trimmed = logRaw.Length > 400000;
+            if (trimmed) logRaw.Remove(0, 100000);
+            if (fresh || trimmed || wasEmpty || LogFiltered)
             {
-                text = "Nothing logged yet.";
-                color = Theme.Dim;
-                logEmpty = true;
-            }
-            else if (logEmpty && text.Length > 0)
-            {
-                fresh = true;
-                logEmpty = false;
+                ShowLog();
+                return;
             }
             // The text box breaks lines on CR LF.
-            text = text.Replace("\r\n", "\n").Replace("\n", "\r\n");
+            logBox.AppendText(text.Replace("\r\n", "\n").Replace("\n", "\r\n"));
+            logBox.SelectionStart = logBox.TextLength;
+            logBox.ScrollToCaret();
+        }
+
+        bool LogFiltered
+        {
+            get { return errorsOnly.Checked || logSearch.Text.Length > 0; }
+        }
+
+        static readonly string[] ErrorWords = { "error", "exception", "traceback", "failed", "critical", "fatal" };
+
+        // The log's lines that match the search and, with Errors only, that are errors. A traceback counts whole:
+        // its indented lines and the line after them that names the exception.
+        string FilteredLog()
+        {
+            var all = logRaw.ToString().Replace("\r\n", "\n");
+            if (!LogFiltered) return all;
+            var query = logSearch.Text;
+            var kept = new StringBuilder();
+            bool inTraceback = false;
+            var lines = all.Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                var line = lines[i];
+                if (i == lines.Length - 1 && line.Length == 0) break;
+                bool keep = true;
+                if (errorsOnly.Checked)
+                {
+                    if (inTraceback)
+                    {
+                        inTraceback = line.StartsWith(" ") || line.StartsWith("\t");
+                    }
+                    else
+                    {
+                        keep = ErrorWords.Any(word => line.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0);
+                        inTraceback = keep && line.IndexOf("Traceback", StringComparison.OrdinalIgnoreCase) >= 0;
+                    }
+                }
+                if (keep && query.Length > 0 && line.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0) keep = false;
+                if (keep) kept.Append(line).Append('\n');
+            }
+            return kept.ToString();
+        }
+
+        // Draws the log with the search and Errors only applied, down to its end.
+        void ShowLog()
+        {
+            var text = FilteredLog();
+            var color = Theme.Text;
+            if (text.Length == 0)
+            {
+                text = logRaw.Length > 0 ? "No matching lines." : "Nothing logged yet.";
+                color = Theme.Dim;
+            }
             logBox.ForeColor = color;
-            if (fresh) logBox.Text = text;
-            else logBox.AppendText(text);
-            // Keep the view light: drop the oldest quarter once the log grows past 400K characters.
-            if (logBox.TextLength > 400000) logBox.Text = logBox.Text.Substring(100000);
+            logBox.Text = text.Replace("\n", "\r\n");
             logBox.SelectionStart = logBox.TextLength;
             logBox.ScrollToCaret();
         }

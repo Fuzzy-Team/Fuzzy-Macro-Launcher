@@ -28,6 +28,89 @@ NSView *FMPanel(NSColor *color) {
     return view;
 }
 
+static NSBezierPath *FMPoly(BOOL close, int count, const CGFloat *xy) {
+    NSBezierPath *path = [NSBezierPath bezierPath];
+    [path moveToPoint:NSMakePoint(xy[0], xy[1])];
+    for (int i = 1; i < count; i++) [path lineToPoint:NSMakePoint(xy[2 * i], xy[2 * i + 1])];
+    if (close) [path closePath];
+    return path;
+}
+// Points as x, y pairs on the icon's 16 by 16 grid.
+#define FMLines(...) ({ CGFloat p[] = {__VA_ARGS__}; FMPoly(NO, sizeof(p) / sizeof(p[0]) / 2, p); })
+#define FMShape(...) ({ CGFloat p[] = {__VA_ARGS__}; FMPoly(YES, sizeof(p) / sizeof(p[0]) / 2, p); })
+
+static void FMStroke(NSBezierPath *path) {
+    path.lineWidth = 1.4;
+    path.lineCapStyle = NSLineCapStyleRound;
+    path.lineJoinStyle = NSLineJoinStyleRound;
+    [path stroke];
+}
+
+static NSBezierPath *FMBox(CGFloat x, CGFloat y, CGFloat w, CGFloat h, CGFloat radius) {
+    return [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x, y, w, h) xRadius:radius yRadius:radius];
+}
+
+// The line icons on the buttons, drawn here since SF Symbols only exist from macOS 11.
+static NSImage *FMIconImage(NSString *name, NSColor *color) {
+    return [NSImage imageWithSize:NSMakeSize(16, 16) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+        [color setStroke];
+        [color setFill];
+        if ([name isEqualToString:@"folder"]) {
+            FMStroke(FMShape(1.5, 2.5, 1.5, 13, 6, 13, 7.5, 11, 14.5, 11, 14.5, 2.5));
+        } else if ([name isEqualToString:@"profiles"]) {
+            FMStroke([NSBezierPath bezierPathWithOvalInRect:NSMakeRect(5.5, 8.5, 5, 5)]);
+            NSBezierPath *shoulders = [NSBezierPath bezierPath];
+            [shoulders appendBezierPathWithArcWithCenter:NSMakePoint(8, 2.5) radius:5.5 startAngle:0 endAngle:180];
+            [shoulders closePath];
+            FMStroke(shoulders);
+        } else if ([name isEqualToString:@"change"]) {
+            FMStroke(FMLines(2, 10.5, 13.5, 10.5));
+            FMStroke(FMLines(11, 13, 13.5, 10.5, 11, 8));
+            FMStroke(FMLines(14, 5.5, 2.5, 5.5));
+            FMStroke(FMLines(5, 8, 2.5, 5.5, 5, 3));
+        } else if ([name isEqualToString:@"more"]) {
+            for (CGFloat x = 3.5; x < 13; x += 4.5) [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x - 1.3, 6.7, 2.6, 2.6)] fill];
+        } else if ([name isEqualToString:@"copy"]) {
+            FMStroke(FMBox(2.5, 2.5, 8, 8, 1.5));
+            FMStroke(FMLines(5.5, 12.5, 5.5, 13.5, 13.5, 13.5, 13.5, 5.5, 12.5, 5.5));
+        } else if ([name isEqualToString:@"save"]) {
+            FMStroke(FMLines(2.5, 8, 2.5, 2.5, 13.5, 2.5, 13.5, 8));
+            FMStroke(FMLines(8, 13, 8, 5.5));
+            FMStroke(FMLines(5, 8.5, 8, 5.5, 11, 8.5));
+        } else if ([name isEqualToString:@"bug"]) {
+            FMStroke([NSBezierPath bezierPathWithOvalInRect:NSMakeRect(5, 2, 6, 8.5)]);
+            FMStroke([NSBezierPath bezierPathWithOvalInRect:NSMakeRect(6.5, 11, 3, 3)]);
+            for (int side = 0; side < 2; side++) {
+                CGFloat s = side ? -1 : 1, x = side ? 16 : 0;
+                FMStroke(FMLines(x + s * 5.2, 9, x + s * 2.5, 10.3));
+                FMStroke(FMLines(x + s * 5, 6.3, x + s * 2, 6.3));
+                FMStroke(FMLines(x + s * 5.2, 4, x + s * 2.5, 2.7));
+            }
+        } else if ([name isEqualToString:@"trash"]) {
+            FMStroke(FMLines(2.5, 12.5, 13.5, 12.5));
+            FMStroke(FMLines(6, 12.5, 6, 14, 10, 14, 10, 12.5));
+            FMStroke(FMLines(4, 12.5, 4.8, 2.5, 11.2, 2.5, 12, 12.5));
+            FMStroke(FMLines(6.5, 5, 6.5, 10));
+            FMStroke(FMLines(9.5, 5, 9.5, 10));
+        } else if ([name isEqualToString:@"new"]) {
+            FMStroke(FMLines(8, 2.5, 8, 13.5));
+            FMStroke(FMLines(2.5, 8, 13.5, 8));
+        } else if ([name isEqualToString:@"add"]) {
+            FMStroke(FMLines(2.5, 9, 2.5, 2.5, 13.5, 2.5, 13.5, 9));
+            FMStroke(FMLines(8, 13.5, 8, 6));
+            FMStroke(FMLines(5, 8.5, 8, 5.5, 11, 8.5));
+        } else if ([name isEqualToString:@"refresh"]) {
+            NSBezierPath *arc = [NSBezierPath bezierPath];
+            [arc appendBezierPathWithArcWithCenter:NSMakePoint(8, 8) radius:5 startAngle:30 endAngle:320 clockwise:NO];
+            FMStroke(arc);
+            FMStroke(FMLines(8.4, 3.8, 11.8, 4.8, 11.4, 1.2));
+        } else if ([name isEqualToString:@"check"]) {
+            FMStroke(FMLines(3, 8.5, 6.5, 5, 13, 11.5));
+        }
+        return YES;
+    }];
+}
+
 @implementation FMButton {
     BOOL _hover;
 }
@@ -63,6 +146,13 @@ NSView *FMPanel(NSColor *color) {
     if (self.isHighlighted) fill = [fill blendedColorWithFraction:0.2 ofColor:[NSColor blackColor]] ?: fill;
     self.layer.backgroundColor = fill.CGColor;
     self.layer.borderColor = border.CGColor;
+    if (_icon) {
+        self.attributedTitle = [NSAttributedString new];
+        self.image = FMIconImage(_icon, ink);
+        self.imagePosition = NSImageOnly;
+        self.imageScaling = NSImageScaleNone;
+        return;
+    }
     NSMutableParagraphStyle *center = [NSMutableParagraphStyle new];
     center.alignment = NSTextAlignmentCenter;
     self.attributedTitle = [[NSAttributedString alloc] initWithString:self.title attributes:@{
@@ -74,6 +164,7 @@ NSView *FMPanel(NSColor *color) {
 
 - (void)setTitle:(NSString *)title { [super setTitle:title]; [self restyle]; [self invalidateIntrinsicContentSize]; }
 - (void)setRunning:(BOOL)running { _running = running; [self restyle]; }
+- (void)setIcon:(NSString *)icon { _icon = [icon copy]; [self restyle]; [self invalidateIntrinsicContentSize]; }
 - (void)setCompact:(BOOL)compact { _compact = compact; [self restyle]; [self invalidateIntrinsicContentSize]; }
 - (void)setHighlighted:(BOOL)highlighted { [super setHighlighted:highlighted]; [self restyle]; }
 - (void)setEnabled:(BOOL)enabled {
@@ -86,6 +177,7 @@ NSView *FMPanel(NSColor *color) {
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (void)resetCursorRects { [self addCursorRect:self.bounds cursor:[NSCursor pointingHandCursor]]; }
 - (NSSize)intrinsicContentSize {
+    if (_icon) return NSMakeSize(38, 30);
     if (_compact) return NSMakeSize(ceil(self.attributedTitle.size.width) + 28, 30);
     return NSMakeSize(NSViewNoIntrinsicMetric, _style == FMButtonPrimary ? 54 : 38);
 }
