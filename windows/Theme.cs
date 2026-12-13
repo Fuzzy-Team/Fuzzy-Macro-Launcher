@@ -169,6 +169,22 @@ namespace FuzzyMacroLauncher
             e.TextColor = !e.Item.Enabled ? Theme.Idle : e.Item.Selected ? Theme.Honey : Theme.Text;
             base.OnRenderItemText(e);
         }
+
+        // A honey tick for the chosen item, since the default one is dark on the dark menu.
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+        {
+            var r = e.ImageRectangle;
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var pen = new Pen(Theme.Honey, 1.6f))
+            {
+                e.Graphics.DrawLines(pen, new[]
+                {
+                    new PointF(r.Left + r.Width * 0.2f, r.Top + r.Height * 0.55f),
+                    new PointF(r.Left + r.Width * 0.42f, r.Top + r.Height * 0.75f),
+                    new PointF(r.Left + r.Width * 0.8f, r.Top + r.Height * 0.3f),
+                });
+            }
+        }
     }
 
     enum ButtonKind { Quiet, Primary, Danger, Nav }

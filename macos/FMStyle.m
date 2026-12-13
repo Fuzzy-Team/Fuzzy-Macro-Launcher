@@ -50,7 +50,7 @@ static NSBezierPath *FMBox(CGFloat x, CGFloat y, CGFloat w, CGFloat h, CGFloat r
 }
 
 // The line icons on the buttons, drawn here since SF Symbols only exist from macOS 11.
-static NSImage *FMIconImage(NSString *name, NSColor *color) {
+NSImage *FMIconImage(NSString *name, NSColor *color) {
     return [NSImage imageWithSize:NSMakeSize(16, 16) flipped:NO drawingHandler:^BOOL(NSRect rect) {
         [color setStroke];
         [color setFill];
@@ -96,6 +96,17 @@ static NSImage *FMIconImage(NSString *name, NSColor *color) {
             FMStroke([NSBezierPath bezierPathWithOvalInRect:NSMakeRect(7.5, 2.5, 5, 5)]);
         } else if ([name isEqualToString:@"check"]) {
             FMStroke(FMLines(3, 8.5, 6.5, 5, 13, 11.5));
+        } else if ([name isEqualToString:@"sync"]) {
+            FMStroke(FMLines(2.5, 10.5, 13, 10.5));
+            FMStroke(FMLines(10.5, 13, 13, 10.5, 10.5, 8));
+            FMStroke(FMLines(13.5, 5.5, 3, 5.5));
+            FMStroke(FMLines(5.5, 8, 3, 5.5, 5.5, 3));
+        } else if ([name isEqualToString:@"up"]) {
+            FMStroke(FMLines(8, 2.5, 8, 13));
+            FMStroke(FMLines(4.5, 9.5, 8, 13, 11.5, 9.5));
+        } else if ([name isEqualToString:@"down"]) {
+            FMStroke(FMLines(8, 13.5, 8, 3));
+            FMStroke(FMLines(4.5, 6.5, 8, 3, 11.5, 6.5));
         }
         return YES;
     }];

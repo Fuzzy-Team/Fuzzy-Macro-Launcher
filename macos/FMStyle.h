@@ -18,6 +18,8 @@ NSFont *FMType(NSString *weight, CGFloat size);
 NSTextField *FMLabel(NSString *text, CGFloat size, NSString *weight, NSColor *color);
 // A view filled with one colour, for Auto Layout.
 NSView *FMPanel(NSColor *color);
+// A 16 by 16 line icon by name, as listed on FMButton's icon, plus sync, up and down.
+NSImage *FMIconImage(NSString *name, NSColor *color);
 
 typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMButtonDangerous, FMButtonNav };
 

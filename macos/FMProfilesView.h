@@ -1,8 +1,8 @@
 #import <Cocoa/Cocoa.h>
 #import "FMLauncher.h"
 
-// The page for profiles: a grid of every profile against every instance, where each cell says how that
-// instance shares the profile with the others. It covers the instance's side of the window while Profiles is
+// The page for profiles: a row for each profile with a chip for each instance, which says whether that instance
+// syncs the profile with the others. It covers the instance's side of the window while Profiles is
 // chosen in the sidebar.
 @interface FMProfilesView : NSView
 @property (strong) FMLauncher *launcher;
@@ -15,7 +15,7 @@
 @property (copy) NSString *(^runningFolder)(void);
 // Locks the buttons while the launcher works.
 @property (nonatomic) BOOL busy;
-// A line under the grid, for what just happened.
+// A line under the profiles, for what just happened.
 @property (nonatomic, copy) NSString *note;
 // Reads the instances and their profiles again.
 - (void)reload;
