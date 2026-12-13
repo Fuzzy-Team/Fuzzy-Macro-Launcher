@@ -5,6 +5,7 @@
 #import "FMPermissions.h"
 #import "FMSetupView.h"
 #import "FMProfilesView.h"
+#import "FMSettingsView.h"
 #include <fcntl.h>
 #include <signal.h>
 
@@ -37,25 +38,29 @@ static NSView *FMNotes(NSString *notes) {
     return scroll;
 }
 
-// An instance in the sidebar: the selected one gets a soft honey tint and honey text.
+// An instance in the sidebar: the selected one gets a soft honey tint and honey text, unless Profiles or Settings
+// is showing, which then has the tint instead.
 @interface FMRowView : NSTableRowView
+@property (nonatomic) BOOL muted;
 @end
 
 @implementation FMRowView
 - (void)drawSelectionInRect:(NSRect)dirtyRect {
+    if (_muted) return;
     [FMColor(0xAB8062, 0.15) setFill];
     [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 12, 2) xRadius:8 yRadius:8] fill];
 }
 - (NSBackgroundStyle)interiorBackgroundStyle { return NSBackgroundStyleLight; }
 - (void)recolor {
     NSTableCellView *cell = self.numberOfColumns ? [self viewAtColumn:0] : nil;
-    cell.textField.textColor = self.selected ? FMHoney : FMText;
+    cell.textField.textColor = self.selected && !_muted ? FMHoney : FMText;
 }
+- (void)setMuted:(BOOL)muted { _muted = muted; [self recolor]; self.needsDisplay = YES; }
 - (void)setSelected:(BOOL)selected { [super setSelected:selected]; [self recolor]; }
 - (void)didAddSubview:(NSView *)view { [super didAddSubview:view]; [self recolor]; }
 @end
 
-@interface FMWindowController () <NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate>
+@interface FMWindowController () <NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate, NSTextFieldDelegate>
 @end
 
 @implementation FMWindowController {
@@ -70,12 +75,13 @@ static NSView *FMNotes(NSString *notes) {
     BOOL _scanning;
     // Profiles and how instances share them, over the instance's side of the window while it shows.
     FMProfilesView *_profilesPage;
-    FMButton *_newButton, *_addButton, *_profilesButton, *_folderButton, *_moreButton;
+    FMSettingsView *_settingsPage;
+    FMButton *_addButton, *_profilesButton, *_settingsButton, *_moreButton, *_changeButton;
     // Offered when a newer version than the instance's is out.
     FMButton *_updateButton;
     BOOL _checking;
     // Offered when a newer launcher is out. Once its update is on the way, quitting doesn't ask.
-    FMButton *_launcherButton, *_checkButton;
+    FMButton *_launcherButton;
     FMLauncherUpdate *_launcherUpdate;
     BOOL _updatingLauncher;
     // The macro's state in the menu bar, when that's turned on.
@@ -87,8 +93,6 @@ static NSView *FMNotes(NSString *notes) {
     // Copy, save and export the log, which the macro writes even when it can't start.
     FMButton *_copyButton;
     NSArray<FMButton *> *_logButtons;
-    // The tools that change the instance, off while its macro runs.
-    NSArray<FMButton *> *_actions;
     // Everything that belongs to the selected instance, hidden when there is none.
     NSArray<NSView *> *_instanceViews;
     NSView *_stateDot;
@@ -115,7 +119,18 @@ static NSView *FMNotes(NSString *notes) {
     void (^_afterClose)(void);
     // The version picker while it is open.
     NSPopUpButton *_versionPopup;
+    NSButton *_betaBox;
     NSString *_pickerCurrent;
+    BOOL _pickerOnCommit;
+    // The version picker's commit rows, and the alert it's in.
+    NSString *_pickerCommit;
+    NSView *_pickerBox;
+    NSAlert *_pickerAlert;
+    NSButton *_pickerInstall;
+    NSTextField *_commitNote, *_commitField;
+    NSPopUpButton *_branchPopup, *_commitPopup;
+    // Counts commit loads, so a slow one doesn't fill a picker that's moved on.
+    NSUInteger _commitLoad;
 }
 
 - (instancetype)init {
@@ -174,17 +189,24 @@ static NSView *FMNotes(NSString *notes) {
     scroll.drawsBackground = NO;
     scroll.translatesAutoresizingMaskIntoConstraints = NO;
 
-    _newButton = [self iconButton:@"new" tip:@"New Instance" action:@selector(newInstance:)];
-    _addButton = [self iconButton:@"add" tip:@"Add an Existing Fuzzy Macro…" action:@selector(addExisting:)];
-    _profilesButton = [self iconButton:@"profiles" tip:@"Profiles" action:@selector(showProfiles:)];
-    NSStackView *sidebarTools = [NSStackView stackViewWithViews:@[_newButton, _addButton, _profilesButton]];
-    sidebarTools.distribution = NSStackViewDistributionFillEqually;
-    sidebarTools.spacing = 8;
+    // New Instance and Add Existing, from the + by the heading.
+    _addButton = [self iconButton:@"new" tip:@"New Instance or Add Existing" action:@selector(showAddMenu:)];
+    _profilesButton = [[FMButton alloc] initWithTitle:@"Profiles" style:FMButtonNav target:self action:@selector(showProfiles:)];
+    _profilesButton.icon = @"profiles";
+    _settingsButton = [[FMButton alloc] initWithTitle:@"Settings" style:FMButtonNav target:self action:@selector(showSettings:)];
+    _settingsButton.icon = @"settings";
+    _launcherButton = [[FMButton alloc] initWithTitle:@"Update Launcher" style:FMButtonPrimary target:self action:@selector(updateLauncher:)];
+    _launcherButton.compact = YES;
+    _launcherButton.hidden = YES;
+    NSStackView *sidebarTools = [NSStackView stackViewWithViews:@[_launcherButton, _profilesButton, _settingsButton]];
+    sidebarTools.orientation = NSUserInterfaceLayoutOrientationVertical;
+    sidebarTools.spacing = 2;
     sidebarTools.translatesAutoresizingMaskIntoConstraints = NO;
+    for (NSView *view in sidebarTools.views) [view.widthAnchor constraintEqualToAnchor:sidebarTools.widthAnchor].active = YES;
+    [sidebarTools setCustomSpacing:10 afterView:_launcherButton];
 
     _title = FMLabel(@"", 30, @"SemiBold", FMText);
     _subtitle = FMLabel(@"", 14, @"Regular", FMDim);
-    _subtitle.lineBreakMode = NSLineBreakByWordWrapping;
     _play = [[FMButton alloc] initWithTitle:@"Launch" style:FMButtonPrimary target:self action:@selector(play:)];
     _play.keyEquivalent = @"\r";
 
@@ -205,23 +227,25 @@ static NSView *FMNotes(NSString *notes) {
     stateBox.translatesAutoresizingMaskIntoConstraints = NO;
     _stateBox = stateBox;
 
-    // A few quick tools by the name. The rest are in the menu under More, and under a right click on the
-    // instance in the sidebar.
-    FMButton *change = [self iconButton:@"change" tip:@"Change Version" action:@selector(changeVersion:)];
-    _folderButton = [self iconButton:@"folder" tip:@"Open Folder" action:@selector(openFolder:)];
+    // The rest of what the instance can do is under More, and under a right click on it in the sidebar.
     _moreButton = [self iconButton:@"more" tip:@"More" action:@selector(showMore:)];
-    _actions = @[change];
-    NSStackView *tools = [NSStackView stackViewWithViews:@[change, _folderButton, _moreButton]];
-    tools.spacing = 6;
-    tools.translatesAutoresizingMaskIntoConstraints = NO;
-    // The menu for an instance in the sidebar.
     NSMenu *rowMenu = [NSMenu new];
     rowMenu.delegate = self;
     _table.menu = rowMenu;
+    _table.target = self;
+    _table.action = @selector(rowClicked:);
 
+    // The version line: the update when there is one, and Change Version.
     _updateButton = [[FMButton alloc] initWithTitle:@"Update" style:FMButtonPrimary target:self action:@selector(update:)];
     _updateButton.compact = YES;
     _updateButton.hidden = YES;
+    _changeButton = [[FMButton alloc] initWithTitle:@"Change Version" style:FMButtonQuiet target:self action:@selector(changeVersion:)];
+    _changeButton.compact = YES;
+    NSStackView *versionLine = [NSStackView stackViewWithViews:@[_subtitle, _updateButton, _changeButton]];
+    versionLine.spacing = 10;
+    [versionLine setCustomSpacing:14 afterView:_subtitle];
+    versionLine.alignment = NSLayoutAttributeCenterY;
+    versionLine.translatesAutoresizingMaskIntoConstraints = NO;
 
     NSTextField *logHeader = FMLabel(@"Log", 12, @"Medium", FMDim);
     _copyButton = [self iconButton:@"copy" tip:@"Copy the Log" action:@selector(copyLog:)];
@@ -268,16 +292,10 @@ static NSView *FMNotes(NSString *notes) {
     _errorsOnly.translatesAutoresizingMaskIntoConstraints = NO;
     _logRaw = [NSMutableString string];
 
-    _launcherButton = [[FMButton alloc] initWithTitle:@"Update Launcher" style:FMButtonPrimary target:self action:@selector(updateLauncher:)];
-    _launcherButton.compact = YES;
-    _launcherButton.hidden = YES;
-    // Looks for updates to the launcher and to the instance's version. It gives way to the update button.
-    _checkButton = [self iconButton:@"refresh" tip:@"Check for Updates" action:@selector(checkUpdates:)];
+    _instanceViews = @[_play, _moreButton, _changeButton, logHeader, _logSearch, _errorsOnly, logTools, logPanel];
 
-    _instanceViews = @[_play, tools, logHeader, _logSearch, _errorsOnly, logTools, logPanel];
-
-    for (NSView *view in @[sidebar, divider, header, scroll, sidebarTools, _launcherButton, _checkButton, _title, _subtitle,
-                           _play, _updateButton, stateBox, tools, logHeader, _logSearch, _errorsOnly, logTools, logPanel]) {
+    for (NSView *view in @[sidebar, divider, header, _addButton, scroll, sidebarTools, _title, versionLine,
+                           _play, stateBox, _moreButton, logHeader, _logSearch, _errorsOnly, logTools, logPanel]) {
         [content addSubview:view];
     }
     _setup = [FMSetupView new];
@@ -288,12 +306,18 @@ static NSView *FMNotes(NSString *notes) {
     _profilesPage = [FMProfilesView new];
     _profilesPage.hidden = YES;
     _profilesPage.launcher = _launcher;
-    _profilesPage.done = ^{ [weakSelf hideProfiles]; };
     _profilesPage.exportFrom = ^(FMInstance *instance) { [weakSelf exportProfiles:instance]; };
     _profilesPage.importInto = ^(FMInstance *instance) { [weakSelf importProfiles:instance]; };
     _profilesPage.deleteProfile = ^(NSString *name, FMInstance *instance) { [weakSelf deleteProfile:name from:instance]; };
     _profilesPage.runningFolder = ^NSString *{ FMWindowController *me = weakSelf; return me ? me->_runningFolder : nil; };
     [content addSubview:_profilesPage];
+    _settingsPage = [[FMSettingsView alloc] initWithLauncher:_launcher];
+    _settingsPage.hidden = YES;
+    _settingsPage.checkForUpdates = ^{ [weakSelf checkUpdates:nil]; };
+    _settingsPage.openSetup = ^{ [weakSelf showSetup:nil]; };
+    _settingsPage.menuBarOn = ^BOOL { return [weakSelf menuBarOn]; };
+    _settingsPage.toggleMenuBar = ^{ [weakSelf toggleMenuBar:nil]; };
+    [content addSubview:_settingsPage];
     _stateLeading = [stateBox.leadingAnchor constraintEqualToAnchor:_play.trailingAnchor constant:20];
     NSLayoutXAxisAnchor *left = divider.trailingAnchor;
     [NSLayoutConstraint activateConstraints:@[
@@ -305,6 +329,10 @@ static NSView *FMNotes(NSString *notes) {
         [_profilesPage.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
         [_profilesPage.leadingAnchor constraintEqualToAnchor:divider.trailingAnchor],
         [_profilesPage.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
+        [_settingsPage.topAnchor constraintEqualToAnchor:content.topAnchor],
+        [_settingsPage.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
+        [_settingsPage.leadingAnchor constraintEqualToAnchor:divider.trailingAnchor],
+        [_settingsPage.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
         [sidebar.topAnchor constraintEqualToAnchor:content.topAnchor],
         [sidebar.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
         [sidebar.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
@@ -316,33 +344,28 @@ static NSView *FMNotes(NSString *notes) {
 
         [header.topAnchor constraintEqualToAnchor:content.topAnchor constant:54],
         [header.leadingAnchor constraintEqualToAnchor:sidebar.leadingAnchor constant:24],
-        [_launcherButton.trailingAnchor constraintEqualToAnchor:sidebar.trailingAnchor constant:-16],
-        [_launcherButton.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
-        [_checkButton.trailingAnchor constraintEqualToAnchor:sidebar.trailingAnchor constant:-16],
-        [_checkButton.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
+        [_addButton.trailingAnchor constraintEqualToAnchor:sidebar.trailingAnchor constant:-16],
+        [_addButton.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
         [scroll.topAnchor constraintEqualToAnchor:header.bottomAnchor constant:10],
         [scroll.leadingAnchor constraintEqualToAnchor:sidebar.leadingAnchor],
         [scroll.trailingAnchor constraintEqualToAnchor:sidebar.trailingAnchor],
         [scroll.bottomAnchor constraintEqualToAnchor:sidebarTools.topAnchor constant:-14],
-        [sidebarTools.leadingAnchor constraintEqualToAnchor:sidebar.leadingAnchor constant:16],
-        [sidebarTools.trailingAnchor constraintEqualToAnchor:sidebar.trailingAnchor constant:-16],
-        [sidebarTools.heightAnchor constraintEqualToConstant:40],
-        [sidebarTools.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-18],
+        [sidebarTools.leadingAnchor constraintEqualToAnchor:sidebar.leadingAnchor constant:12],
+        [sidebarTools.trailingAnchor constraintEqualToAnchor:sidebar.trailingAnchor constant:-12],
+        [sidebarTools.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-16],
 
-        // Who it is: the name and version, with the instance's quick tools beside them.
+        // Who it is: the name, with More beside it, and the version.
         [_title.topAnchor constraintEqualToAnchor:content.topAnchor constant:62],
         [_title.leadingAnchor constraintEqualToAnchor:left constant:44],
-        [_title.trailingAnchor constraintLessThanOrEqualToAnchor:tools.leadingAnchor constant:-16],
-        [tools.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-44],
-        [tools.centerYAnchor constraintEqualToAnchor:_title.centerYAnchor],
-        [_subtitle.topAnchor constraintEqualToAnchor:_title.bottomAnchor constant:2],
-        [_subtitle.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
-        [_subtitle.trailingAnchor constraintLessThanOrEqualToAnchor:content.trailingAnchor constant:-44],
-        [_updateButton.leadingAnchor constraintEqualToAnchor:_subtitle.trailingAnchor constant:14],
-        [_updateButton.centerYAnchor constraintEqualToAnchor:_subtitle.centerYAnchor],
+        [_title.trailingAnchor constraintLessThanOrEqualToAnchor:_moreButton.leadingAnchor constant:-16],
+        [_moreButton.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-44],
+        [_moreButton.centerYAnchor constraintEqualToAnchor:_title.centerYAnchor],
+        [versionLine.topAnchor constraintEqualToAnchor:_title.bottomAnchor constant:4],
+        [versionLine.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
+        [versionLine.trailingAnchor constraintLessThanOrEqualToAnchor:content.trailingAnchor constant:-44],
 
         // What it's doing: the launch button and the state of the macro.
-        [_play.topAnchor constraintEqualToAnchor:_subtitle.bottomAnchor constant:28],
+        [_play.topAnchor constraintEqualToAnchor:versionLine.bottomAnchor constant:26],
         [_play.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
         [_play.widthAnchor constraintEqualToConstant:220],
         _stateLeading,
@@ -432,44 +455,58 @@ static NSView *FMNotes(NSString *notes) {
         _subtitle.stringValue = _launcher.unsupportedReason;
     } else if (!instance) {
         _title.stringValue = @"No instances yet";
-        _subtitle.stringValue = @"Click New Instance to install Fuzzy Macro, or Add Existing to use a copy you already have.";
+        _subtitle.stringValue = @"Install Fuzzy Macro, or add a copy you already have from the + menu.";
     } else {
         _title.stringValue = instance.name;
         NSString *version = instance.version;
-        _subtitle.stringValue = version ? [@"Version " stringByAppendingString:version] : @"Files missing";
+        NSString *commit = instance.commit;
+        _subtitle.stringValue = !version ? @"Files missing"
+            : commit ? [NSString stringWithFormat:@"Version %@, commit %@", version, [commit substringToIndex:7]]
+                     : [@"Version " stringByAppendingString:version];
     }
-    // Setup covers the instance, and the sidebar's buttons stay off until it's done.
-    BOOL ready = supported && instance && _setup.hidden && _profilesPage.hidden;
+    // Setup, Profiles and Settings cover the instance, and the sidebar's buttons stay off until Setup is done.
+    BOOL pages = _profilesPage.hidden && _settingsPage.hidden;
+    BOOL ready = supported && instance && _setup.hidden && pages;
+    // With no instances, the Launch button makes one.
+    BOOL empty = supported && !instance && _setup.hidden && pages;
     for (NSView *view in _instanceViews) view.hidden = !ready;
-    _play.title = running ? @"Close" : @"Launch";
+    _play.hidden = !ready && !empty;
+    _play.title = empty ? @"New Instance" : running ? @"Close" : @"Launch";
     _play.running = running;
     // Launching another instance while one runs asks to close it, so only a closing macro blocks it.
-    _play.enabled = ready && !_busy && !_closing;
-    for (FMButton *button in _actions) button.enabled = ready && !_busy && !running;
-    _folderButton.enabled = _moreButton.enabled = ready && !_busy;
+    _play.enabled = !_busy && (empty || (ready && !_closing));
+    _changeButton.enabled = ready && !_busy && !running;
+    _moreButton.enabled = ready && !_busy;
     _launcherButton.hidden = !_launcherUpdate;
+    if (_launcherUpdate) _launcherButton.title = [@"Update Launcher to " stringByAppendingString:_launcherUpdate.version];
     _launcherButton.enabled = !_busy;
-    _checkButton.hidden = _launcherUpdate != nil;
-    _checkButton.enabled = !_busy;
     for (FMButton *button in _logButtons) button.enabled = ready && !_busy;
     FMRelease *update = ready ? [self updateFor:instance] : nil;
     _updateButton.hidden = !update;
     if (update) _updateButton.title = [@"Update to " stringByAppendingString:update.tag];
     _updateButton.enabled = ready && !_busy && !running;
-    _newButton.enabled = _addButton.enabled = supported && !_busy && _setup.hidden;
-    _profilesButton.enabled = supported && _setup.hidden;
-    _profilesPage.busy = _busy;
+    _addButton.enabled = supported && !_busy && _setup.hidden;
+    _profilesButton.enabled = _settingsButton.enabled = supported && _setup.hidden;
+    _profilesButton.selected = !_profilesPage.hidden;
+    _settingsButton.selected = !_settingsPage.hidden;
+    [_table enumerateAvailableRowViewsUsingBlock:^(FMRowView *row, NSInteger index) { row.muted = !pages; }];
+    _profilesPage.busy = _settingsPage.busy = _busy;
     [self showState];
     [self updateStatusItem];
 }
 
-// The newest release that's newer than the instance's version. Betas only count for someone on one, or
-// who has turned them on.
+// Whether betas count for the instance: it takes them, or it's on one. A letter after the numbers marks a beta,
+// like 1.4.1b.
+static BOOL FMTakesBetas(FMInstance *instance) {
+    NSString *version = instance.version;
+    return instance.beta || (version.length && [[NSCharacterSet letterCharacterSet] characterIsMember:[version characterAtIndex:version.length - 1]]);
+}
+
+// The newest release that's newer than the instance's version.
 - (FMRelease *)updateFor:(FMInstance *)instance {
     NSString *version = instance.version;
     if (!version) return nil;
-    // A letter after the numbers marks a beta, like 1.4.1b.
-    BOOL beta = [[_launcher settings][@"showBeta"] boolValue] || [[NSCharacterSet letterCharacterSet] characterIsMember:[version characterAtIndex:version.length - 1]];
+    BOOL beta = FMTakesBetas(instance);
     for (FMRelease *release in _releases) {
         if (release.beta && !beta) continue;
         return FMCompareVersions(release.tag, version) == NSOrderedDescending ? release : nil;
@@ -497,8 +534,8 @@ static NSView *FMNotes(NSString *notes) {
     BOOL ready = _launcher.platform && instance && _setup.hidden;
     BOOL running = [self selectedRuns];
     _stateBox.hidden = !(ready || _busy);
-    // Without an instance there is no button, so the state takes its place.
-    _stateLeading.constant = ready ? 20 : -220;
+    // Without the button, the state takes its place.
+    _stateLeading.constant = _play.hidden ? -220 : 20;
     _progress.hidden = !_busy;
     _stateDot.hidden = _busy;
     _detail.hidden = _busy;
@@ -589,67 +626,203 @@ static NSView *FMNotes(NSString *notes) {
     }];
 }
 
-- (void)fillVersions:(BOOL)beta {
+// The version picker's last item, for installing a commit instead of a release.
+static NSString *const FMCommitChoice = @"commit";
+
+// A commit id is 7 to 40 hex digits.
+static BOOL FMIsCommitHash(NSString *text) {
+    NSCharacterSet *notHex = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"] invertedSet];
+    return text.length >= 7 && text.length <= 40 && [text rangeOfCharacterFromSet:notHex].location == NSNotFound;
+}
+
+- (NSString *)pickerHash {
+    return [_commitField.stringValue stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
+}
+
+// The releases, without betas unless Include betas is on, and the instance's own version. With only betas out,
+// those show anyway. The last item installs a commit. What was chosen stays chosen while it's listed.
+- (void)fillVersions {
+    id chosen = _versionPopup.selectedItem.representedObject ?: (_pickerCommit || _pickerOnCommit ? FMCommitChoice : _pickerCurrent);
     [_versionPopup removeAllItems];
-    NSMenuItem *choice = nil;
+    BOOL beta = _betaBox.state == NSControlStateValueOn || [_releases indexOfObjectPassingTest:^BOOL(FMRelease *r, NSUInteger i, BOOL *stop) {
+        return !r.beta;
+    }] == NSNotFound;
     for (FMRelease *release in _releases) {
         if (release.beta && !beta && ![release.tag isEqualToString:_pickerCurrent]) continue;
         NSString *title = release.beta ? [release.tag stringByAppendingString:@" (beta)"] : release.tag;
         [_versionPopup addItemWithTitle:title];
-        NSMenuItem *item = _versionPopup.lastItem;
-        item.representedObject = release.tag;
-        if ([release.tag isEqualToString:_pickerCurrent] || (!_pickerCurrent && !choice && !release.beta)) choice = item;
+        _versionPopup.lastItem.representedObject = release.tag;
     }
-    if (choice) [_versionPopup selectItem:choice];
+    [_versionPopup.menu addItem:[NSMenuItem separatorItem]];
+    [_versionPopup addItemWithTitle:@"From a commit…"];
+    _versionPopup.lastItem.representedObject = FMCommitChoice;
+    NSInteger index = chosen ? [_versionPopup indexOfItemWithRepresentedObject:chosen] : -1;
+    [_versionPopup selectItemAtIndex:index >= 0 ? index : 0];
 }
 
-- (void)betaToggled:(NSButton *)checkbox {
-    NSMutableDictionary *settings = [_launcher settings];
-    settings[@"showBeta"] = @(checkbox.state == NSControlStateValueOn);
-    [_launcher saveSettings:settings];
-    [self fillVersions:checkbox.state == NSControlStateValueOn];
+- (void)betasChanged:(id)sender {
+    [self fillVersions];
+    [self layoutPicker];
 }
 
-// Shows the version picker. Returns the chosen tag, or nil when cancelled. With name set, it also
-// asks for a name and returns it there.
-- (NSString *)pickVersion:(NSString *)message button:(NSString *)button current:(NSString *)current name:(NSString **)name {
+// Shows the commit rows in place of Include betas while From a commit is chosen, and fits the alert around what
+// shows. Picking a commit from the lists fills in its hash, which can also be typed.
+- (void)layoutPicker {
+    BOOL commit = [_versionPopup.selectedItem.representedObject isEqual:FMCommitChoice];
+    _betaBox.hidden = commit;
+    _commitNote.hidden = _commitField.hidden = _branchPopup.hidden = _commitPopup.hidden = !commit;
+    if (commit && !_commitPopup.numberOfItems) [self loadCommitsOn:nil];
+
+    CGFloat width = _pickerBox.frame.size.width, height = 0;
+    NSMutableArray<NSView *> *shown = [NSMutableArray array];
+    for (NSView *view in _pickerBox.subviews) {
+        if (view.hidden) continue;
+        [shown addObject:view];
+        height += view.frame.size.height + (shown.count > 1 ? 8 : 0);
+    }
+    CGFloat y = height;
+    for (NSView *view in shown) {
+        y -= view.frame.size.height;
+        // Popups draw 2 points inside their frame, so they're widened to line up with the fields.
+        BOOL popup = [view isKindOfClass:[NSPopUpButton class]];
+        view.frame = NSMakeRect(popup ? -2 : 0, y, popup ? width + 4 : width, view.frame.size.height);
+        y -= 8;
+    }
+    [_pickerBox setFrameSize:NSMakeSize(width, height)];
+    [_pickerAlert layout];
+    [self validatePicker];
+}
+
+- (void)validatePicker {
+    id choice = _versionPopup.selectedItem.representedObject;
+    _pickerInstall.enabled = [choice isEqual:FMCommitChoice] ? FMIsCommitHash([self pickerHash]) : choice != nil;
+}
+
+- (void)commitChosen:(NSPopUpButton *)popup {
+    NSString *sha = popup.selectedItem.representedObject;
+    if (sha) _commitField.stringValue = sha;
+    [self validatePicker];
+}
+
+- (void)controlTextDidChange:(NSNotification *)notification {
+    [self validatePicker];
+}
+
+// Lists a branch's commits, or the first branch's when branch is nil, which also lists the branches. It loads
+// in the background while the picker stays open.
+- (void)loadCommitsOn:(NSString *)branch {
+    NSUInteger load = ++_commitLoad;
+    [_commitPopup removeAllItems];
+    [_commitPopup addItemWithTitle:@"Loading commits…"];
+    _commitPopup.enabled = NO;
+    [self validatePicker];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = nil;
+        NSArray *branches = branch ? nil : [self->_launcher branches:&error];
+        NSString *name = branch ?: branches.firstObject;
+        NSArray *commits = name ? [self->_launcher commitsOnBranch:name error:&error] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (load != self->_commitLoad || !self->_commitPopup) return;
+            if (branches) [self->_branchPopup addItemsWithTitles:branches];
+            [self->_commitPopup removeAllItems];
+            if (commits.count) [self->_commitPopup addItemWithTitle:@"Choose a commit"];
+            for (FMCommit *commit in commits) {
+                NSString *summary = commit.summary.length > 44 ? [[commit.summary substringToIndex:43] stringByAppendingString:@"…"] : commit.summary;
+                [self->_commitPopup addItemWithTitle:[NSString stringWithFormat:@"%@  %@  %@", [commit.sha substringToIndex:7], commit.date, summary]];
+                self->_commitPopup.lastItem.representedObject = commit.sha;
+                if (self->_pickerCommit && [commit.sha hasPrefix:self->_pickerCommit]) [self->_commitPopup selectItem:self->_commitPopup.lastItem];
+            }
+            if (!commits.count) [self->_commitPopup addItemWithTitle:commits ? @"No commits" : @"Couldn't load the commits"];
+            self->_commitPopup.enabled = commits.count > 0;
+            [self validatePicker];
+        });
+    });
+}
+
+- (void)branchChosen:(NSPopUpButton *)popup {
+    [self loadCommitsOn:popup.titleOfSelectedItem];
+}
+
+// Shows the version picker for the instance, or for a new one when instance is nil. Returns the chosen tag,
+// or a commit's id with *commit set, or nil when cancelled. *beta is whether Include betas was on. With name
+// set, it also asks for a name and returns it there. onCommit starts it on From a commit.
+- (NSString *)pickVersion:(NSString *)message button:(NSString *)button instance:(FMInstance *)instance
+                     name:(NSString **)name onCommit:(BOOL)onCommit commit:(BOOL *)commit beta:(BOOL *)beta {
     NSAlert *alert = FMAlert();
     alert.messageText = message;
-    [alert addButtonWithTitle:button];
+    _pickerInstall = [alert addButtonWithTitle:button];
     [alert addButtonWithTitle:@"Cancel"];
 
-    NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, name ? 108 : 56)];
+    // layoutPicker stacks these top to bottom in this order.
+    _pickerBox = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 340, 0)];
     NSTextField *nameField = nil;
-    CGFloat y = box.frame.size.height;
     if (name) {
-        nameField = [[NSTextField alloc] initWithFrame:NSMakeRect(0, y - 24, 300, 24)];
+        nameField = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 340, 24)];
         nameField.placeholderString = @"Name";
         nameField.stringValue = *name;
-        [box addSubview:nameField];
-        y -= 52;
+        [_pickerBox addSubview:nameField];
     }
-    _pickerCurrent = current;
-    _versionPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(-2, y - 26, 304, 26) pullsDown:NO];
-    [box addSubview:_versionPopup];
-    BOOL beta = [[_launcher settings][@"showBeta"] boolValue];
-    NSButton *checkbox = [NSButton checkboxWithTitle:@"Show beta versions" target:self action:@selector(betaToggled:)];
-    checkbox.state = beta ? NSControlStateValueOn : NSControlStateValueOff;
-    checkbox.frame = NSMakeRect(0, 0, 300, 18);
-    [box addSubview:checkbox];
-    [self fillVersions:beta];
-    alert.accessoryView = box;
-    [alert layout];
+    _pickerCurrent = instance.version;
+    _pickerCommit = instance.commit;
+    _pickerOnCommit = onCommit;
+    _versionPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 340, 26) pullsDown:NO];
+    _versionPopup.target = self;
+    _versionPopup.action = @selector(layoutPicker);
+    _betaBox = [NSButton checkboxWithTitle:@"Include betas" target:self action:@selector(betasChanged:)];
+    _betaBox.frame = NSMakeRect(0, 0, 340, 18);
+    _betaBox.state = FMTakesBetas(instance) ? NSControlStateValueOn : NSControlStateValueOff;
+    _commitNote = [NSTextField wrappingLabelWithString:@"Commits aren't releases, so they can be unfinished. Your profiles and patterns are kept."];
+    _commitNote.font = [NSFont systemFontOfSize:11];
+    _commitNote.textColor = [NSColor secondaryLabelColor];
+    _commitNote.frame = NSMakeRect(0, 0, 340, 28);
+    _commitField = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 340, 24)];
+    _commitField.placeholderString = @"Commit hash, or pick one above";
+    _commitField.stringValue = _pickerCommit ?: @"";
+    _commitField.delegate = self;
+    _branchPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 340, 26) pullsDown:NO];
+    _branchPopup.target = self;
+    _branchPopup.action = @selector(branchChosen:);
+    _commitPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 340, 26) pullsDown:NO];
+    _commitPopup.target = self;
+    _commitPopup.action = @selector(commitChosen:);
+    for (NSView *view in @[_versionPopup, _betaBox, _commitNote, _branchPopup, _commitPopup, _commitField]) [_pickerBox addSubview:view];
+    [self fillVersions];
+    alert.accessoryView = _pickerBox;
+    _pickerAlert = alert;
+    [self layoutPicker];
     if (nameField) alert.window.initialFirstResponder = nameField;
 
     NSModalResponse response = [alert runModal];
-    NSString *tag = _versionPopup.selectedItem.representedObject;
-    _versionPopup = nil;
-    if (response != NSAlertFirstButtonReturn || !tag) return nil;
+    id choice = _versionPopup.selectedItem.representedObject;
+    BOOL isCommit = [choice isEqual:FMCommitChoice];
+    NSString *result = isCommit ? [self pickerHash] : choice;
+    BOOL betas = _betaBox.state == NSControlStateValueOn;
+    _versionPopup = _branchPopup = _commitPopup = nil;
+    _betaBox = nil;
+    _commitField = _commitNote = nil;
+    _pickerBox = nil;
+    _pickerAlert = nil;
+    _pickerInstall = nil;
+    _pickerCommit = nil;
+    if (response != NSAlertFirstButtonReturn || !result) return nil;
     if (name) {
         NSString *typed = [nameField.stringValue stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
         *name = typed.length ? typed : @"Fuzzy Macro";
     }
-    return tag;
+    *commit = isCommit;
+    *beta = betas;
+    return result;
+}
+
+// Puts what the picker chose into the instance.
+- (void)install:(NSString *)choice commit:(BOOL)commit into:(FMInstance *)instance done:(void (^)(BOOL ok))done {
+    [self work:^BOOL(FMProgress progress, NSError **error) {
+        return commit ? [self->_launcher installCommit:choice into:instance progress:progress error:error]
+                      : [self->_launcher installRelease:choice into:instance progress:progress error:error];
+    } done:^(BOOL ok) {
+        if (ok && commit) [self setStatus:[NSString stringWithFormat:@"Installed commit %@.", [choice substringToIndex:7]]];
+        if (done) done(ok);
+    }];
 }
 
 #pragma mark - Actions
@@ -658,15 +831,19 @@ static NSView *FMNotes(NSString *notes) {
     [self withReleases:^{
         NSString *name = self->_instances.count ? [NSString stringWithFormat:@"Fuzzy Macro %lu", (unsigned long)self->_instances.count + 1]
                                                 : @"Fuzzy Macro";
-        NSString *tag = [self pickVersion:@"New Instance" button:@"Create" current:nil name:&name];
-        if (!tag) return;
+        BOOL commit = NO, beta = NO;
+        NSString *choice = [self pickVersion:@"New Instance" button:@"Create" instance:nil name:&name onCommit:NO commit:&commit beta:&beta];
+        if (!choice) return;
         NSError *error = nil;
         FMInstance *instance = [self->_launcher createInstanceNamed:name error:&error];
         if (!instance) return [self alert:@"Couldn't create the instance" info:error.localizedDescription];
+        if (beta) {
+            instance.beta = YES;
+            [instance save];
+        }
+        [self showInstances];
         [self reloadSelecting:instance.folder];
-        [self work:^BOOL(FMProgress progress, NSError **error) {
-            return [self->_launcher installRelease:tag into:instance progress:progress error:error];
-        } done:^(BOOL ok) {
+        [self install:choice commit:commit into:instance done:^(BOOL ok) {
             // Nothing of the user's is in a new instance yet, so a failed one is removed.
             if (!ok) [[NSFileManager defaultManager] removeItemAtPath:instance.path error:nil];
         }];
@@ -699,7 +876,7 @@ static NSView *FMNotes(NSString *notes) {
 }
 
 - (void)showSetup:(id)sender {
-    _profilesPage.hidden = YES;
+    _profilesPage.hidden = _settingsPage.hidden = YES;
     _setup.hidden = NO;
     [_setup refreshPermissions];
     [self refresh];
@@ -725,12 +902,21 @@ static NSView *FMNotes(NSString *notes) {
     NSError *error = nil;
     FMInstance *instance = [_launcher addInstallationAt:panel.URL.path error:&error];
     if (!instance) return [self alert:@"Couldn't add that folder" info:error.localizedDescription];
+    [self showInstances];
     [self reloadSelecting:instance.folder];
+}
+
+- (void)showAddMenu:(NSButton *)sender {
+    NSMenu *menu = [NSMenu new];
+    [menu addItemWithTitle:@"New Instance…" action:@selector(newInstance:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"Add Existing…" action:@selector(addExisting:) keyEquivalent:@""].target = self;
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, NSHeight(sender.bounds) + 4) inView:sender];
 }
 
 - (void)play:(id)sender {
     FMInstance *instance = [self selected];
-    if (!instance || !_profilesPage.hidden) return;
+    if (!_profilesPage.hidden || !_settingsPage.hidden || _play.hidden) return;
+    if (!instance) return [self newInstance:nil];
     if (_task && [_runningFolder isEqualToString:instance.folder]) return [self stop];
     // The macro won't start without its permissions, so Setup comes first.
     if (!_setup.ready) return [self showSetup:nil];
@@ -859,14 +1045,25 @@ static NSView *FMNotes(NSString *notes) {
 }
 
 - (void)changeVersion:(id)sender {
+    [self pickVersionOnCommit:NO];
+}
+
+- (void)updateFromCommit:(id)sender {
+    [self pickVersionOnCommit:YES];
+}
+
+- (void)pickVersionOnCommit:(BOOL)onCommit {
     FMInstance *instance = [self selected];
     [self withReleases:^{
-        NSString *tag = [self pickVersion:[NSString stringWithFormat:@"Change the version of “%@”", instance.name]
-                                   button:@"Install" current:instance.version name:NULL];
-        if (!tag) return;
-        [self work:^BOOL(FMProgress progress, NSError **error) {
-            return [self->_launcher installRelease:tag into:instance progress:progress error:error];
-        } done:nil];
+        BOOL commit = NO, beta = NO;
+        NSString *message = onCommit ? [NSString stringWithFormat:@"Update “%@” from a commit", instance.name]
+                                     : [NSString stringWithFormat:@"Change the version of “%@”", instance.name];
+        NSString *choice = [self pickVersion:message button:@"Install" instance:instance name:NULL onCommit:onCommit
+                                      commit:&commit beta:&beta];
+        if (!choice) return;
+        instance.beta = beta;
+        [instance save];
+        [self install:choice commit:commit into:instance done:nil];
     }];
 }
 
@@ -916,6 +1113,8 @@ static NSView *FMNotes(NSString *notes) {
 
 - (void)repairInstall:(FMInstance *)instance {
     [self work:^BOOL(FMProgress progress, NSError **error) {
+        NSString *commit = instance.commit;
+        if (commit) return [self->_launcher installCommit:commit into:instance progress:progress error:error];
         NSString *version = instance.version;
         if (!version) {
             if (error) *error = [NSError errorWithDomain:@"FuzzyMacroLauncher" code:1 userInfo:@{
@@ -1092,16 +1291,33 @@ static NSView *FMNotes(NSString *notes) {
 
 // The page where profiles are backed up, restored and shared between instances.
 - (void)showProfiles:(id)sender {
-    _profilesPage.note = nil;
-    [_profilesPage reload];
+    if (_profilesPage.hidden) {
+        _profilesPage.note = nil;
+        [_profilesPage reload];
+    }
     _profilesPage.hidden = NO;
+    _settingsPage.hidden = YES;
     [self refresh];
 }
 
-- (void)hideProfiles {
+- (void)showSettings:(id)sender {
+    [_settingsPage reload];
+    _settingsPage.hidden = NO;
     _profilesPage.hidden = YES;
     [self refresh];
+}
+
+// Back to the selected instance from Profiles or Settings.
+- (void)showInstances {
+    if (_profilesPage.hidden && _settingsPage.hidden) return;
+    _profilesPage.hidden = _settingsPage.hidden = YES;
+    [self refresh];
     [self pollLog];
+}
+
+// A click on an instance shows it, even the one already selected.
+- (void)rowClicked:(id)sender {
+    if (_table.clickedRow >= 0) [self showInstances];
 }
 
 - (void)deleteProfile:(NSString *)name from:(FMInstance *)instance {
@@ -1252,6 +1468,7 @@ static NSView *FMNotes(NSString *notes) {
     settings[@"menuBar"] = @(![self menuBarOn]);
     [_launcher saveSettings:settings];
     [self updateStatusItem];
+    [_settingsPage reload];
 }
 
 - (void)showLauncher:(id)sender {
@@ -1263,10 +1480,12 @@ static NSView *FMNotes(NSString *notes) {
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     SEL action = item.action;
     if (action == @selector(toggleMenuBar:)) item.state = [self menuBarOn] ? NSControlStateValueOn : NSControlStateValueOff;
+    if (action == @selector(showSettings:)) return _launcher.platform && _setup.hidden;
+    if (action == @selector(newInstance:) || action == @selector(addExisting:)) return _launcher.platform && _setup.hidden && !_busy;
     BOOL ready = _launcher.platform && [self selected] && _setup.hidden && !_busy;
     if (action == @selector(openFolder:) || action == @selector(healthCheck:)) return ready;
     // The rest change the instance, so they wait for its macro to close.
-    if (action == @selector(duplicate:) || action == @selector(changeVersion:) ||
+    if (action == @selector(duplicate:) || action == @selector(changeVersion:) || action == @selector(updateFromCommit:) ||
         action == @selector(repair:) || action == @selector(rename:) || action == @selector(delete:)) return ready && ![self selectedRuns];
     return YES;
 }
@@ -1292,6 +1511,7 @@ static NSView *FMNotes(NSString *notes) {
     add(@"Health Check…", @selector(healthCheck:));
     [menu addItem:[NSMenuItem separatorItem]];
     add(@"Change Version…", @selector(changeVersion:));
+    add(@"Update from a Commit…", @selector(updateFromCommit:));
     add(@"Repair…", @selector(repair:));
     add(@"Duplicate", @selector(duplicate:));
     [menu addItem:[NSMenuItem separatorItem]];
@@ -1506,7 +1726,9 @@ static NSView *FMNotes(NSString *notes) {
 }
 
 - (NSTableRowView *)tableView:(NSTableView *)tableView rowViewForRow:(NSInteger)row {
-    return [FMRowView new];
+    FMRowView *view = [FMRowView new];
+    view.muted = !_profilesPage.hidden || !_settingsPage.hidden;
+    return view;
 }
 
 - (NSView *)tableView:(NSTableView *)tableView viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {

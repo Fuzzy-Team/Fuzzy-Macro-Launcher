@@ -23,6 +23,7 @@ static NSMenuItem *FMItem(NSString *title, SEL action, NSString *key) {
     NSMenu *menu = [NSMenu new];
     [menu addItem:FMMenu(name, @[
         FMItem([@"About " stringByAppendingString:name], @selector(orderFrontStandardAboutPanel:), @""),
+        FMItem(@"Settings…", @selector(showSettings:), @","),
         FMItem(@"Setup…", @selector(showSetup:), @""),
         FMItem(@"Check for Launcher Updates…", @selector(checkLauncherUpdates:), @""),
         FMItem(@"Show Status in Menu Bar", @selector(toggleMenuBar:), @""),

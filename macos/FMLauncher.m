@@ -4,6 +4,7 @@
 #include <sys/sysctl.h>
 
 static NSString *const MacroRepo = @"https://github.com/Fuzzy-Team/Fuzzy-Macro";
+static NSString *const MacroAPI = @"https://api.github.com/repos/Fuzzy-Team/Fuzzy-Macro";
 static NSString *const ReleasesAPI = @"https://api.github.com/repos/Fuzzy-Team/Fuzzy-Macro/releases?per_page=100";
 static NSString *const ManifestURL = @"https://raw.githubusercontent.com/Fuzzy-Team/Fuzzy-Macro-Launcher/main/runtimes.json";
 // The launcher's own releases are read from github.com, which has no hourly limit like the API does.
@@ -257,6 +258,10 @@ static BOOL FMIsUserData(NSString *relative) {
 
 #pragma mark - Instances
 
+static NSString *FMCommitNote(FMInstance *instance) {
+    return [instance.path stringByAppendingPathComponent:@"commit.txt"];
+}
+
 @implementation FMInstance {
     NSString *_root;
 }
@@ -268,6 +273,7 @@ static BOOL FMIsUserData(NSString *relative) {
         NSDictionary *info = FMReadJSON([self.path stringByAppendingPathComponent:@"instance.json"]);
         _name = [info[@"name"] isKindOfClass:[NSString class]] ? info[@"name"] : folder;
         _externalPath = [info[@"macro"] isKindOfClass:[NSString class]] ? info[@"macro"] : nil;
+        _beta = [info[@"beta"] isEqual:@YES];
     }
     return self;
 }
@@ -283,11 +289,24 @@ static BOOL FMIsUserData(NSString *relative) {
     return text.length ? text : nil;
 }
 
+// commit.txt holds the version the commit had and its id. The macro can update itself afterwards, which
+// changes the version and makes the note stale.
+- (NSString *)commit {
+    NSString *note = [NSString stringWithContentsOfFile:FMCommitNote(self) encoding:NSUTF8StringEncoding error:nil];
+    NSArray *parts = [[note stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+                      componentsSeparatedByString:@" "];
+    return parts.count == 2 && [parts[0] isEqualToString:self.version ?: @""] ? parts[1] : nil;
+}
+
 - (void)save {
     NSMutableDictionary *info = [@{@"name": self.name} mutableCopy];
     if (self.externalPath) info[@"macro"] = self.externalPath;
+    if (self.beta) info[@"beta"] = @YES;
     FMWriteJSON(info, [self.path stringByAppendingPathComponent:@"instance.json"]);
 }
+@end
+
+@implementation FMCommit
 @end
 
 @implementation FMRelease
@@ -571,6 +590,8 @@ static NSString *FMScrubSettings(NSString *text) {
     NSFileManager *fm = [NSFileManager defaultManager];
     FMInstance *copy = [self instanceNamed:[instance.name stringByAppendingString:@" copy"] externalPath:nil error:error];
     if (!copy) return nil;
+    copy.beta = instance.beta;
+    [copy save];
     // The new instance's empty macro folder makes way for the copy.
     [fm removeItemAtPath:copy.macroPath error:nil];
     BOOL ok = [fm copyItemAtPath:instance.macroPath toPath:copy.macroPath error:error];
@@ -901,14 +922,76 @@ static NSArray<NSString *> *FMProfileNames(NSString *root) {
     return releases;
 }
 
+#pragma mark Commits
+
+- (NSArray<NSString *> *)branches:(NSError **)error {
+    NSString *url = [MacroAPI stringByAppendingString:@"/branches?per_page=100"];
+    NSData *data = FMGetCached(url, [self.root stringByAppendingPathComponent:@"branches.json"], error);
+    NSArray *list = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (![list isKindOfClass:[NSArray class]]) {
+        if (data && error) *error = FMError(@"GitHub sent a list of branches the launcher couldn't read.");
+        return nil;
+    }
+    NSMutableArray *names = [NSMutableArray array];
+    for (NSDictionary *item in list) {
+        if ([item[@"name"] isKindOfClass:[NSString class]]) [names addObject:item[@"name"]];
+    }
+    // Where releases are made from, so it's the first thing offered.
+    if ([names containsObject:@"main"]) {
+        [names removeObject:@"main"];
+        [names insertObject:@"main" atIndex:0];
+    }
+    return names;
+}
+
+- (NSArray<FMCommit *> *)commitsOnBranch:(NSString *)branch error:(NSError **)error {
+    NSString *query = [branch stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet alphanumericCharacterSet]];
+    NSString *url = [NSString stringWithFormat:@"%@/commits?per_page=50&sha=%@", MacroAPI, query];
+    NSData *data = FMGetCached(url, [self.root stringByAppendingPathComponent:[NSString stringWithFormat:@"commits-%@.json", query]], error);
+    NSArray *list = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (![list isKindOfClass:[NSArray class]]) {
+        if (data && error) *error = FMError(@"GitHub sent a list of commits the launcher couldn't read.");
+        return nil;
+    }
+    NSMutableArray *commits = [NSMutableArray array];
+    for (NSDictionary *item in list) {
+        NSString *sha = item[@"sha"];
+        NSDictionary *info = item[@"commit"];
+        if (![sha isKindOfClass:[NSString class]] || sha.length < 7 || ![info isKindOfClass:[NSDictionary class]]) continue;
+        FMCommit *commit = [FMCommit new];
+        commit.sha = sha;
+        commit.summary = [[info[@"message"] componentsSeparatedByString:@"\n"] firstObject] ?: @"";
+        NSString *date = info[@"author"][@"date"];
+        commit.date = [date isKindOfClass:[NSString class]] && date.length >= 10 ? [date substringToIndex:10] : @"";
+        [commits addObject:commit];
+    }
+    return commits;
+}
+
 // Puts a release's files into the instance. Files the previous install shipped and this one
 // doesn't are removed; the user's profiles and patterns are kept.
 - (BOOL)installRelease:(NSString *)tag into:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error {
+    NSString *url = [NSString stringWithFormat:@"%@/archive/refs/tags/%@.zip", MacroRepo, tag];
+    BOOL ok = [self installArchive:url named:tag message:[@"Downloading Fuzzy Macro " stringByAppendingString:tag]
+                              into:instance progress:progress error:error];
+    if (ok) [[NSFileManager defaultManager] removeItemAtPath:FMCommitNote(instance) error:nil];
+    return ok;
+}
+
+- (BOOL)installCommit:(NSString *)sha into:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error {
+    NSString *url = [NSString stringWithFormat:@"%@/archive/%@.zip", MacroRepo, sha];
+    if (![self installArchive:url named:sha message:[@"Downloading Fuzzy Macro commit " stringByAppendingString:[sha substringToIndex:MIN(7, sha.length)]]
+                         into:instance progress:progress error:error]) return NO;
+    NSString *note = [NSString stringWithFormat:@"%@ %@", instance.version ?: @"", sha];
+    return [note writeToFile:FMCommitNote(instance) atomically:YES encoding:NSUTF8StringEncoding error:error];
+}
+
+- (BOOL)installArchive:(NSString *)url named:(NSString *)name message:(NSString *)message into:(FMInstance *)instance
+              progress:(FMProgress)progress error:(NSError **)error {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *downloads = [self.root stringByAppendingPathComponent:@"downloads"];
-    NSString *zip = [downloads stringByAppendingPathComponent:[tag stringByAppendingString:@".zip"]];
-    NSString *url = [NSString stringWithFormat:@"%@/archive/refs/tags/%@.zip", MacroRepo, tag];
-    if (!FMDownloadFile(url, zip, [NSString stringWithFormat:@"Downloading Fuzzy Macro %@", tag], progress, error)) return NO;
+    NSString *zip = [downloads stringByAppendingPathComponent:[name stringByAppendingString:@".zip"]];
+    if (!FMDownloadFile(url, zip, message, progress, error)) return NO;
 
     progress(-1, @"Installing files");
     NSString *unpacked = [downloads stringByAppendingPathComponent:[NSUUID UUID].UUIDString];

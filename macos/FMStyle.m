@@ -37,7 +37,6 @@ static NSBezierPath *FMPoly(BOOL close, int count, const CGFloat *xy) {
 }
 // Points as x, y pairs on the icon's 16 by 16 grid.
 #define FMLines(...) ({ CGFloat p[] = {__VA_ARGS__}; FMPoly(NO, sizeof(p) / sizeof(p[0]) / 2, p); })
-#define FMShape(...) ({ CGFloat p[] = {__VA_ARGS__}; FMPoly(YES, sizeof(p) / sizeof(p[0]) / 2, p); })
 
 static void FMStroke(NSBezierPath *path) {
     path.lineWidth = 1.4;
@@ -55,19 +54,12 @@ static NSImage *FMIconImage(NSString *name, NSColor *color) {
     return [NSImage imageWithSize:NSMakeSize(16, 16) flipped:NO drawingHandler:^BOOL(NSRect rect) {
         [color setStroke];
         [color setFill];
-        if ([name isEqualToString:@"folder"]) {
-            FMStroke(FMShape(1.5, 2.5, 1.5, 13, 6, 13, 7.5, 11, 14.5, 11, 14.5, 2.5));
-        } else if ([name isEqualToString:@"profiles"]) {
+        if ([name isEqualToString:@"profiles"]) {
             FMStroke([NSBezierPath bezierPathWithOvalInRect:NSMakeRect(5.5, 8.5, 5, 5)]);
             NSBezierPath *shoulders = [NSBezierPath bezierPath];
             [shoulders appendBezierPathWithArcWithCenter:NSMakePoint(8, 2.5) radius:5.5 startAngle:0 endAngle:180];
             [shoulders closePath];
             FMStroke(shoulders);
-        } else if ([name isEqualToString:@"change"]) {
-            FMStroke(FMLines(2, 10.5, 13.5, 10.5));
-            FMStroke(FMLines(11, 13, 13.5, 10.5, 11, 8));
-            FMStroke(FMLines(14, 5.5, 2.5, 5.5));
-            FMStroke(FMLines(5, 8, 2.5, 5.5, 5, 3));
         } else if ([name isEqualToString:@"more"]) {
             for (CGFloat x = 3.5; x < 13; x += 4.5) [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x - 1.3, 6.7, 2.6, 2.6)] fill];
         } else if ([name isEqualToString:@"copy"]) {
@@ -95,15 +87,13 @@ static NSImage *FMIconImage(NSString *name, NSColor *color) {
         } else if ([name isEqualToString:@"new"]) {
             FMStroke(FMLines(8, 2.5, 8, 13.5));
             FMStroke(FMLines(2.5, 8, 13.5, 8));
-        } else if ([name isEqualToString:@"add"]) {
-            FMStroke(FMLines(2.5, 9, 2.5, 2.5, 13.5, 2.5, 13.5, 9));
-            FMStroke(FMLines(8, 13.5, 8, 6));
-            FMStroke(FMLines(5, 8.5, 8, 5.5, 11, 8.5));
-        } else if ([name isEqualToString:@"refresh"]) {
-            NSBezierPath *arc = [NSBezierPath bezierPath];
-            [arc appendBezierPathWithArcWithCenter:NSMakePoint(8, 8) radius:5 startAngle:30 endAngle:320 clockwise:NO];
-            FMStroke(arc);
-            FMStroke(FMLines(8.4, 3.8, 11.8, 4.8, 11.4, 1.2));
+        } else if ([name isEqualToString:@"settings"]) {
+            FMStroke(FMLines(2, 11, 6, 11));
+            FMStroke(FMLines(11, 11, 14, 11));
+            FMStroke([NSBezierPath bezierPathWithOvalInRect:NSMakeRect(6, 8.5, 5, 5)]);
+            FMStroke(FMLines(2, 5, 7.5, 5));
+            FMStroke(FMLines(12.5, 5, 14, 5));
+            FMStroke([NSBezierPath bezierPathWithOvalInRect:NSMakeRect(7.5, 2.5, 5, 5)]);
         } else if ([name isEqualToString:@"check"]) {
             FMStroke(FMLines(3, 8.5, 6.5, 5, 13, 11.5));
         }
@@ -111,9 +101,27 @@ static NSImage *FMIconImage(NSString *name, NSColor *color) {
     }];
 }
 
+// Nav buttons draw their icon and then their title from the left edge.
+@interface FMButtonCell : NSButtonCell
+@end
+
+@implementation FMButtonCell
+- (void)drawInteriorWithFrame:(NSRect)frame inView:(NSView *)view {
+    if ([(FMButton *)view style] != FMButtonNav) return [super drawInteriorWithFrame:frame inView:view];
+    NSImage *image = self.image;
+    [image drawInRect:NSMakeRect(NSMinX(frame) + 12, round(NSMidY(frame) - 8), 16, 16) fromRect:NSZeroRect
+            operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
+    NSAttributedString *title = self.attributedTitle;
+    NSSize size = title.size;
+    [title drawAtPoint:NSMakePoint(NSMinX(frame) + 40, round(NSMidY(frame) - size.height / 2))];
+}
+@end
+
 @implementation FMButton {
     BOOL _hover;
 }
+
++ (Class)cellClass { return [FMButtonCell class]; }
 
 - (instancetype)initWithTitle:(NSString *)title style:(FMButtonStyle)style target:(id)target action:(SEL)action {
     if ((self = [super init])) {
@@ -139,6 +147,10 @@ static NSImage *FMIconImage(NSString *name, NSColor *color) {
         BOOL lit = _hover && self.enabled;
         fill = _running ? (lit ? FMColor(0xF46A6A, 1) : FMDanger) : (lit ? FMHoneyHover : FMHoney);
         ink = _running ? [NSColor whiteColor] : FMBackground;
+    } else if (_style == FMButtonNav) {
+        fill = _selected ? FMColor(0xAB8062, 0.15) : _hover && self.enabled ? FMSurfaceHover : [NSColor clearColor];
+        ink = _selected ? FMHoney : FMText;
+        border = [NSColor clearColor];
     } else {
         fill = _hover && self.enabled ? FMSurfaceHover : FMSurface;
         ink = _style == FMButtonDangerous ? FMDanger : FMText;
@@ -146,6 +158,12 @@ static NSImage *FMIconImage(NSString *name, NSColor *color) {
     if (self.isHighlighted) fill = [fill blendedColorWithFraction:0.2 ofColor:[NSColor blackColor]] ?: fill;
     self.layer.backgroundColor = fill.CGColor;
     self.layer.borderColor = border.CGColor;
+    if (_style == FMButtonNav) {
+        self.image = _icon ? FMIconImage(_icon, ink) : nil;
+        self.attributedTitle = [[NSAttributedString alloc] initWithString:self.title attributes:@{
+            NSFontAttributeName: FMType(@"Medium", 13), NSForegroundColorAttributeName: ink}];
+        return;
+    }
     if (_icon) {
         self.attributedTitle = [NSAttributedString new];
         self.image = FMIconImage(_icon, ink);
@@ -164,6 +182,7 @@ static NSImage *FMIconImage(NSString *name, NSColor *color) {
 
 - (void)setTitle:(NSString *)title { [super setTitle:title]; [self restyle]; [self invalidateIntrinsicContentSize]; }
 - (void)setRunning:(BOOL)running { _running = running; [self restyle]; }
+- (void)setSelected:(BOOL)selected { _selected = selected; [self restyle]; }
 - (void)setIcon:(NSString *)icon { _icon = [icon copy]; [self restyle]; [self invalidateIntrinsicContentSize]; }
 - (void)setCompact:(BOOL)compact { _compact = compact; [self restyle]; [self invalidateIntrinsicContentSize]; }
 - (void)setHighlighted:(BOOL)highlighted { [super setHighlighted:highlighted]; [self restyle]; }
@@ -177,6 +196,7 @@ static NSImage *FMIconImage(NSString *name, NSColor *color) {
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (void)resetCursorRects { [self addCursorRect:self.bounds cursor:[NSCursor pointingHandCursor]]; }
 - (NSSize)intrinsicContentSize {
+    if (_style == FMButtonNav) return NSMakeSize(NSViewNoIntrinsicMetric, 36);
     if (_icon) return NSMakeSize(38, 30);
     if (_compact) return NSMakeSize(ceil(self.attributedTitle.size.width) + 28, 30);
     return NSMakeSize(NSViewNoIntrinsicMetric, _style == FMButtonPrimary ? 54 : 38);

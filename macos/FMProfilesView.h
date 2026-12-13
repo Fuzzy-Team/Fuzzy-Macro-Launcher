@@ -2,10 +2,10 @@
 #import "FMLauncher.h"
 
 // The page for profiles: a grid of every profile against every instance, where each cell says how that
-// instance shares the profile with the others. It covers the instance's side of the window while it shows.
+// instance shares the profile with the others. It covers the instance's side of the window while Profiles is
+// chosen in the sidebar.
 @interface FMProfilesView : NSView
 @property (strong) FMLauncher *launcher;
-@property (copy) void (^done)(void);
 // Back up or restore one instance's profiles.
 @property (copy) void (^exportFrom)(FMInstance *instance);
 @property (copy) void (^importInto)(FMInstance *instance);

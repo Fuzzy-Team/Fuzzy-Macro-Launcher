@@ -171,13 +171,14 @@ namespace FuzzyMacroLauncher
         }
     }
 
-    enum ButtonKind { Quiet, Primary, Danger }
+    enum ButtonKind { Quiet, Primary, Danger, Nav }
 
-    // Every button in the window, drawn here so it matches the macro's.
+    // Every button in the window, drawn here so it matches the macro's. Nav is a sidebar row with its glyph and
+    // text on the left, tinted honey while selected.
     class FlatButton : Button
     {
         readonly ButtonKind kind;
-        bool hover, pressed, stop;
+        bool hover, pressed, stop, selected;
 
         public FlatButton(string text, ButtonKind kind)
         {
@@ -191,10 +192,14 @@ namespace FuzzyMacroLauncher
         // Red, for the Launch button while the macro runs.
         public bool Stop { get { return stop; } set { stop = value; Invalidate(); } }
 
+        // For a Nav button, while its page shows.
+        public bool Selected { get { return selected; } set { selected = value; Invalidate(); } }
+
         static readonly Font IconFont = new Font("Segoe MDL2 Assets", 11f, GraphicsUnit.Point);
         string glyph;
 
-        // An icon from Segoe MDL2 Assets, which Windows 10 and 11 have, in place of the text. Give it a tooltip.
+        // An icon from Segoe MDL2 Assets, which Windows 10 and 11 have, in place of the text. Give it a tooltip. A Nav
+        // button shows it beside its text.
         public string Glyph { get { return glyph; } set { glyph = value; Invalidate(); } }
 
         protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -213,6 +218,12 @@ namespace FuzzyMacroLauncher
             {
                 fill = stop ? (lit ? Theme.Mix(Theme.Danger, Color.White, 0.12) : Theme.Danger) : (lit ? Theme.HoneyHover : Theme.Honey);
                 ink = stop ? Theme.Text : Theme.Background;
+            }
+            else if (kind == ButtonKind.Nav)
+            {
+                fill = selected ? Theme.Selected : lit ? Theme.SurfaceHover : parent;
+                ink = selected ? Theme.Honey : Theme.Text;
+                border = fill;
             }
             else
             {
@@ -240,7 +251,13 @@ namespace FuzzyMacroLauncher
             using (var brush = new SolidBrush(ink))
             using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter })
             {
-                g.DrawString(glyph ?? Text, glyph != null ? IconFont : Font, brush, new RectangleF(4, 0, Width - 8, Height), format);
+                if (kind == ButtonKind.Nav)
+                {
+                    g.DrawString(glyph ?? "", IconFont, brush, new RectangleF(4, 0, 32, Height), format);
+                    format.Alignment = StringAlignment.Near;
+                    g.DrawString(Text, Font, brush, new RectangleF(40, 0, Width - 44, Height), format);
+                }
+                else g.DrawString(glyph ?? Text, glyph != null ? IconFont : Font, brush, new RectangleF(4, 0, Width - 8, Height), format);
             }
         }
     }

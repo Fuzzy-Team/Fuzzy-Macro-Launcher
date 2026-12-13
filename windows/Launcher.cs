@@ -35,6 +35,21 @@ namespace FuzzyMacroLauncher
         }
     }
 
+    // A commit of the macro, as the version picker lists it.
+    class Commit
+    {
+        public string Sha;
+        public string Summary;
+        // The day it was made, like 2026-12-12.
+        public string Date;
+
+        public override string ToString()
+        {
+            var summary = Summary.Length > 56 ? Summary.Substring(0, 55) + "…" : Summary;
+            return Sha.Substring(0, 7) + "  " + Date + "  " + summary;
+        }
+    }
+
     // A newer version of the launcher itself.
     class LauncherRelease
     {
@@ -58,6 +73,8 @@ namespace FuzzyMacroLauncher
         // The folder of a Fuzzy Macro the user already had, for an instance added with Add Existing or found
         // automatically. null for instances the launcher installed itself. Removing such an instance leaves it alone.
         public string ExternalPath;
+        // Whether the instance takes betas: the version picker lists them and updates offer them.
+        public bool Beta;
         public string MacroPath { get { return ExternalPath ?? System.IO.Path.Combine(Path, "macro"); } }
         // What the macro prints while the launcher runs it.
         public string LogPath { get { return System.IO.Path.Combine(Path, "latest.log"); } }
@@ -76,6 +93,24 @@ namespace FuzzyMacroLauncher
                 }
                 catch (IOException) { return null; }
                 catch (UnauthorizedAccessException) { return null; }
+            }
+        }
+
+        public string CommitNotePath { get { return System.IO.Path.Combine(Path, "commit.txt"); } }
+
+        // The full id of the commit the files came from when they were installed from a commit, and
+        // null once the macro has updated itself or a release was installed over them. commit.txt holds the
+        // version the commit had and its id.
+        public string Commit
+        {
+            get
+            {
+                try
+                {
+                    var parts = File.ReadAllText(CommitNotePath).Trim().Split(' ');
+                    return parts.Length == 2 && parts[0] == (Version ?? "") ? parts[1] : null;
+                }
+                catch (IOException) { return null; }
             }
         }
     }
@@ -112,6 +147,7 @@ namespace FuzzyMacroLauncher
     class Launcher
     {
         const string MacroRepo = "https://github.com/Fuzzy-Team/Fuzzy-Macro";
+        const string MacroApi = "https://api.github.com/repos/Fuzzy-Team/Fuzzy-Macro";
         const string ReleasesApi = "https://api.github.com/repos/Fuzzy-Team/Fuzzy-Macro/releases?per_page=100";
         // The launcher's own releases are read from github.com, which has no hourly limit like the API does.
         const string LauncherLatestPage = "https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/latest";
@@ -158,6 +194,8 @@ namespace FuzzyMacroLauncher
             if (info != null && info.TryGetValue("name", out name) && name is string) instance.Name = (string)name;
             object macro;
             if (info != null && info.TryGetValue("macro", out macro) && macro is string) instance.ExternalPath = (string)macro;
+            object beta;
+            instance.Beta = info != null && info.TryGetValue("beta", out beta) && beta is bool && (bool)beta;
             return instance;
         }
 
@@ -280,10 +318,17 @@ namespace FuzzyMacroLauncher
             SaveInstance(instance);
         }
 
+        public void SetBeta(Instance instance, bool beta)
+        {
+            instance.Beta = beta;
+            SaveInstance(instance);
+        }
+
         void SaveInstance(Instance instance)
         {
             var info = new Dictionary<string, object> { { "name", instance.Name } };
             if (instance.ExternalPath != null) info["macro"] = instance.ExternalPath;
+            if (instance.Beta) info["beta"] = true;
             File.WriteAllText(Path.Combine(instance.Path, "instance.json"), Json.Serialize(info));
         }
 
@@ -595,6 +640,7 @@ namespace FuzzyMacroLauncher
             var copy = CreateInstance(instance.Name + " copy");
             try
             {
+                SetBeta(copy, instance.Beta);
                 // The new instance's empty macro folder makes way for the copy.
                 DeleteFolder(copy.MacroPath);
                 CopyFolder(instance.MacroPath, copy.MacroPath);
@@ -1000,8 +1046,60 @@ namespace FuzzyMacroLauncher
         // doesn't are removed; the user's profiles and patterns are kept.
         public void InstallRelease(string tag, Instance instance, Progress progress)
         {
-            var zip = Path.Combine(Downloads, tag + ".zip");
-            Download(MacroRepo + "/archive/refs/tags/" + tag + ".zip", zip, "Downloading Fuzzy Macro " + tag, progress);
+            InstallArchive(MacroRepo + "/archive/refs/tags/" + tag + ".zip", tag, "Downloading Fuzzy Macro " + tag, instance, progress);
+            File.Delete(instance.CommitNotePath);
+        }
+
+        // Installs the way InstallRelease does, from a commit. The instance remembers it for Repair.
+        public void InstallCommit(string sha, Instance instance, Progress progress)
+        {
+            InstallArchive(MacroRepo + "/archive/" + sha + ".zip", sha, "Downloading Fuzzy Macro commit " + sha.Substring(0, 7), instance, progress);
+            File.WriteAllText(instance.CommitNotePath, (instance.Version ?? "") + " " + sha);
+        }
+
+        // The macro's branches, main first.
+        public List<string> Branches()
+        {
+            var list = Json.DeserializeObject(GetCachedText(MacroApi + "/branches?per_page=100", Path.Combine(Root, "branches.json"))) as object[];
+            if (list == null) throw new LauncherException("GitHub sent a list of branches the launcher couldn't read.");
+            var names = new List<string>();
+            foreach (var item in list.OfType<Dictionary<string, object>>())
+            {
+                object name;
+                if (item.TryGetValue("name", out name) && name is string) names.Add((string)name);
+            }
+            // Where releases are made from, so it's the first thing offered.
+            if (names.Remove("main")) names.Insert(0, "main");
+            return names;
+        }
+
+        // The newest commits on a branch, newest first.
+        public List<Commit> Commits(string branch)
+        {
+            var query = Uri.EscapeDataString(branch);
+            var list = Json.DeserializeObject(GetCachedText(MacroApi + "/commits?per_page=50&sha=" + query,
+                Path.Combine(Root, "commits-" + query + ".json"))) as object[];
+            if (list == null) throw new LauncherException("GitHub sent a list of commits the launcher couldn't read.");
+            var commits = new List<Commit>();
+            foreach (var item in list.OfType<Dictionary<string, object>>())
+            {
+                object sha, info, author, date, message;
+                if (!item.TryGetValue("sha", out sha) || !(sha is string) || ((string)sha).Length < 7) continue;
+                var details = item.TryGetValue("commit", out info) ? info as Dictionary<string, object> : null;
+                if (details == null) continue;
+                var summary = details.TryGetValue("message", out message) && message is string ? ((string)message).Split('\n')[0].TrimEnd('\r') : "";
+                var day = details.TryGetValue("author", out author) && author is Dictionary<string, object>
+                    && ((Dictionary<string, object>)author).TryGetValue("date", out date) && date is string && ((string)date).Length >= 10
+                    ? ((string)date).Substring(0, 10) : "";
+                commits.Add(new Commit { Sha = (string)sha, Summary = summary, Date = day });
+            }
+            return commits;
+        }
+
+        void InstallArchive(string url, string name, string message, Instance instance, Progress progress)
+        {
+            var zip = Path.Combine(Downloads, name + ".zip");
+            Download(url, zip, message, progress);
             progress(-1, "Installing files");
             var unpacked = Path.Combine(Downloads, Guid.NewGuid().ToString("N"));
             try

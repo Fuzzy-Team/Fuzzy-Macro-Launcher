@@ -1,0 +1,103 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Windows.Forms;
+
+namespace FuzzyMacroLauncher
+{
+    // The launcher's own settings: its version and updates, and the folders it keeps. It covers the instance's
+    // side of the window while Settings is chosen in the sidebar.
+    class SettingsPage : Panel
+    {
+        const int RowHeight = 62;
+
+        readonly Label environmentDetail;
+        readonly FlatButton checkButton, environmentButton;
+
+        public Action CheckForUpdates;
+
+        public SettingsPage(Launcher launcher)
+        {
+            Dock = DockStyle.Fill;
+            Visible = false;
+            BackColor = Theme.Background;
+            Padding = new Padding(44, 40, 44, 24);
+
+            var title = new Label { Text = "Settings", Dock = DockStyle.Top, Height = 52, Font = Theme.Type("SemiBold", 22), ForeColor = Theme.Text, TextAlign = ContentAlignment.MiddleLeft };
+
+            checkButton = new FlatButton("Check for Updates", ButtonKind.Quiet) { Size = new Size(150, 32) };
+            checkButton.Click += (s, e) => { if (CheckForUpdates != null) CheckForUpdates(); };
+            var rootButton = new FlatButton("Open", ButtonKind.Quiet) { Size = new Size(90, 32) };
+            rootButton.Click += (s, e) => Open(launcher.Root);
+            environmentButton = new FlatButton("Open", ButtonKind.Quiet) { Size = new Size(90, 32) };
+            environmentButton.Click += (s, e) => Open(Launcher.EnvironmentPath);
+            environmentDetail = new Label();
+
+            // Scrolls when the window is too short for every row.
+            var rows = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(0, 8, 0, 8) };
+            rows.Controls.Add(Frame(
+                Row("Version " + Launcher.LauncherVersion, new Label { Text = "Checks for a newer launcher when it opens." }, checkButton),
+                Row("Launcher folder", new Label { Text = launcher.Root }, rootButton),
+                Row("Python environment", environmentDetail, environmentButton)));
+
+            Controls.Add(rows);
+            Controls.Add(title);
+        }
+
+        // A setting's name and what it does on the left, and its control on the right.
+        static Panel Row(string title, Label detail, Control control)
+        {
+            var row = new Panel { Dock = DockStyle.Top, Height = RowHeight, Padding = new Padding(16, 10, 16, 10), BackColor = Theme.Surface };
+            var name = new Label { Text = title, Dock = DockStyle.Top, Height = 22, Font = Theme.Type("Medium", 10.5f), ForeColor = Theme.Text };
+            detail.Dock = DockStyle.Fill;
+            detail.Font = Theme.Type("Regular", 9);
+            detail.ForeColor = Theme.Dim;
+            detail.AutoEllipsis = true;
+            var text = new Panel { Dock = DockStyle.Fill };
+            text.Controls.Add(detail);
+            text.Controls.Add(name);
+            var size = control.AutoSize ? control.PreferredSize : control.Size;
+            var holder = new Panel { Dock = DockStyle.Right, Width = size.Width + 16 };
+            control.Location = new Point(16, (RowHeight - 20 - size.Height) / 2);
+            holder.Controls.Add(control);
+            row.Controls.Add(text);
+            row.Controls.Add(holder);
+            return row;
+        }
+
+        // A bordered panel of rows with lines between them.
+        static Panel Frame(params Panel[] rows)
+        {
+            var inner = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface };
+            for (int i = rows.Length - 1; i >= 0; i--)
+            {
+                inner.Controls.Add(rows[i]);
+                if (i > 0) inner.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 1, BackColor = Theme.Border });
+            }
+            var frame = new Panel { Dock = DockStyle.Top, Height = rows.Length * RowHeight + rows.Length - 1 + 2, BackColor = Theme.Border, Padding = new Padding(1) };
+            frame.Controls.Add(inner);
+            return frame;
+        }
+
+        // Reads the launcher's settings again.
+        public void Reload()
+        {
+            bool exists = Directory.Exists(Launcher.EnvironmentPath);
+            environmentDetail.Text = Launcher.EnvironmentPath + (exists ? ", shared by every instance and run_macro"
+                                                                        : " isn't there yet. Launching an instance downloads it.");
+            environmentButton.Enabled = exists;
+        }
+
+        // Locks the buttons while the launcher works.
+        public bool Busy
+        {
+            set { checkButton.Enabled = !value; }
+        }
+
+        static void Open(string path)
+        {
+            Process.Start("explorer.exe", "\"" + path + "\"");
+        }
+    }
+}

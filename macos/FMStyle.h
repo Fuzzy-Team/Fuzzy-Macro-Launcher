@@ -19,16 +19,18 @@ NSTextField *FMLabel(NSString *text, CGFloat size, NSString *weight, NSColor *co
 // A view filled with one colour, for Auto Layout.
 NSView *FMPanel(NSColor *color);
 
-typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMButtonDangerous };
+typedef NS_ENUM(NSInteger, FMButtonStyle) { FMButtonQuiet, FMButtonPrimary, FMButtonDangerous, FMButtonNav };
 
-// Every button in the window. Primary is the honey Launch button, which turns red while the macro runs.
+// Every button in the window. Primary is the honey Launch button, which turns red while the macro runs. Nav is a
+// sidebar row with its icon and title on the left, tinted honey while selected.
 @interface FMButton : NSButton
 @property (nonatomic) FMButtonStyle style;
 @property (nonatomic) BOOL running;
-// A smaller button that sizes itself to its title, for the instance's rename and delete, update and log buttons.
+@property (nonatomic) BOOL selected;
+// A smaller button that sizes itself to its title, like Update and Change Version.
 @property (nonatomic) BOOL compact;
-// A line icon in place of the title: new, add, refresh, folder, profiles, change, more, copy, save, bug, trash or check. Set a
-// toolTip so it says what it does.
+// A line icon in place of the title: new, profiles, settings, more, copy, save, bug, trash or check. Set a toolTip
+// so it says what it does. A Nav button shows it beside its title.
 @property (nonatomic, copy) NSString *icon;
 - (instancetype)initWithTitle:(NSString *)title style:(FMButtonStyle)style target:(id)target action:(SEL)action;
 @end

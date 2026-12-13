@@ -9,7 +9,8 @@ using System.Windows.Forms;
 namespace FuzzyMacroLauncher
 {
     // The page for profiles: a grid of every profile against every instance, where each cell says how that
-    // instance shares the profile with the others. It covers the instance's side of the window while it shows.
+    // instance shares the profile with the others. It covers the instance's side of the window while Profiles is
+    // chosen in the sidebar.
     class ProfilesPage : Panel
     {
         static readonly string[] Modes = { "both", "send", "receive" };
@@ -25,7 +26,6 @@ namespace FuzzyMacroLauncher
         List<Instance> instances = new List<Instance>();
         bool loading, busy;
 
-        public Action Done;
         // Back up or restore one instance's profiles.
         public Action<Instance> ExportFrom, ImportInto;
         // Asks to move the profile to the Recycle Bin. The caller reloads the page afterwards.
@@ -78,14 +78,9 @@ namespace FuzzyMacroLauncher
             };
             syncButton = new FlatButton("Sync Now", ButtonKind.Quiet) { Dock = DockStyle.Right, Width = 120 };
             syncButton.Click += (s, e) => SyncNow();
-            var done = new FlatButton("Done", ButtonKind.Primary) { Dock = DockStyle.Right, Width = 140 };
-            done.Font = Theme.Type("SemiBold", 11);
-            done.Click += (s, e) => { if (Done != null) Done(); };
             var bar = new Panel { Dock = DockStyle.Bottom, Height = 60, Padding = new Padding(0, 8, 0, 8) };
             bar.Controls.Add(auto);
             bar.Controls.Add(syncButton);
-            bar.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 10 });
-            bar.Controls.Add(done);
 
             Controls.Add(frame);
             Controls.Add(note);

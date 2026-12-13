@@ -9,6 +9,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -22,19 +23,22 @@ namespace FuzzyMacroLauncher
         // Offered when a newer version than the instance's is out.
         bool checking;
         readonly InstanceList list;
-        readonly FlatButton newButton, addButton, profilesButton;
+        readonly FlatButton addButton, profilesButton, settingsButton;
+        // New Instance and Add Existing, from the + by the heading.
+        readonly ContextMenuStrip addMenu = Theme.Menu();
         // Profiles and how instances share them, over the instance's side of the window while it shows.
         readonly ProfilesPage profilesPage;
+        readonly SettingsPage settingsPage;
         readonly FlatButton play;
-        readonly FlatButton updateButton;
-        readonly FlatButton openFolder, moreButton;
+        readonly FlatButton updateButton, changeButton;
+        readonly FlatButton moreButton;
         readonly FlatButton copyButton;
         // Right-click an instance, or the more button, for the rest of what it can do.
         readonly ContextMenuStrip instanceMenu = Theme.Menu();
         readonly ToolStripMenuItem deleteItem = new ToolStripMenuItem();
         readonly ToolTip tips = new ToolTip();
         // Offered when a newer launcher is out. Once its update is in, closing doesn't ask.
-        readonly FlatButton launcherButton, checkButton;
+        readonly FlatButton launcherButton;
         readonly Panel launcherHolder;
         LauncherRelease launcherUpdate;
         bool updatingLauncher, checkingLauncher;
@@ -51,8 +55,6 @@ namespace FuzzyMacroLauncher
         readonly StateDot dot;
         readonly HoneyBar progress;
         readonly TextBox logBox;
-        // The buttons that change the instance, off while its macro runs.
-        readonly List<Button> actions = new List<Button>();
         // Copy, save, export and clear the log, which the macro writes even when it can't start.
         readonly List<Button> logButtons = new List<Button>();
         // Everything that belongs to the selected instance, hidden when there is none.
@@ -103,21 +105,20 @@ namespace FuzzyMacroLauncher
             };
             list.DrawItem += DrawInstance;
             list.SelectedIndexChanged += (s, e) => SelectionChanged();
-            newButton = new FlatButton("", ButtonKind.Quiet) { Glyph = "\uE710", Dock = DockStyle.Fill, Margin = new Padding(0, 0, 8, 0) };
-            newButton.Click += (s, e) => NewInstance();
-            addButton = new FlatButton("", ButtonKind.Quiet) { Glyph = "\uE896", Dock = DockStyle.Fill, Margin = new Padding(0, 0, 8, 0) };
-            addButton.Click += (s, e) => AddExisting();
-            profilesButton = new FlatButton("", ButtonKind.Quiet) { Glyph = "\uE77B", Dock = DockStyle.Fill, Margin = new Padding(0) };
+            addButton = new FlatButton("", ButtonKind.Quiet) { Glyph = "\uE710", Size = new Size(38, 30), Location = new Point(0, 9) };
+            addButton.Click += (s, e) => addMenu.Show(addButton, new Point(0, addButton.Height + 2));
+            tips.SetToolTip(addButton, "New Instance or Add Existing");
+            addMenu.Items.Add("New Instance…", null, (s, e) => NewInstance());
+            addMenu.Items.Add("Add Existing…", null, (s, e) => AddExisting());
+            profilesButton = new FlatButton("Profiles", ButtonKind.Nav) { Glyph = "\uE77B", Dock = DockStyle.Bottom, Height = 36 };
             profilesButton.Click += (s, e) => ShowProfiles();
-            tips.SetToolTip(newButton, "New Instance");
-            tips.SetToolTip(addButton, "Add an Existing Fuzzy Macro…");
-            tips.SetToolTip(profilesButton, "Profiles");
-            var sidebarTools = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 40, ColumnCount = 3, RowCount = 1 };
-            for (int i = 0; i < 3; i++) sidebarTools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 3));
-            sidebarTools.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            sidebarTools.Controls.Add(newButton, 0, 0);
-            sidebarTools.Controls.Add(addButton, 1, 0);
-            sidebarTools.Controls.Add(profilesButton, 2, 0);
+            settingsButton = new FlatButton("Settings", ButtonKind.Nav) { Glyph = "\uE713", Dock = DockStyle.Bottom, Height = 36 };
+            settingsButton.Click += (s, e) => ShowSettings();
+            launcherButton = new FlatButton("Update Launcher", ButtonKind.Primary) { Dock = DockStyle.Fill };
+            launcherButton.Font = Theme.Type("SemiBold", 9.5f);
+            launcherButton.Click += (s, e) => UpdateLauncher();
+            launcherHolder = new Panel { Dock = DockStyle.Bottom, Height = 40, Padding = new Padding(0, 0, 0, 10), Visible = false };
+            launcherHolder.Controls.Add(launcherButton);
             var heading = new Label
             {
                 Text = "Instances",
@@ -125,32 +126,27 @@ namespace FuzzyMacroLauncher
                 Font = Theme.Type("Medium", 9),
                 TextAlign = ContentAlignment.BottomLeft,
                 Padding = new Padding(8, 0, 0, 8),
+                Dock = DockStyle.Fill,
             };
+            // Docked controls stack from the last added, so the bottom of the sidebar goes in from the bottom up.
             var sidebar = new Panel { Dock = DockStyle.Left, Width = 250, BackColor = Theme.Surface, Padding = new Padding(12, 14, 12, 16) };
             sidebar.Controls.Add(list);
-            sidebar.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 14, BackColor = Theme.Surface });
-            sidebar.Controls.Add(sidebarTools);
-            // The heading, with the launcher's update at its right when there is one.
-            launcherButton = new FlatButton("Update Launcher", ButtonKind.Primary) { Size = new Size(124, 28), Location = new Point(0, 10) };
-            launcherButton.Font = Theme.Type("SemiBold", 9.5f);
-            launcherButton.Click += (s, e) => UpdateLauncher();
-            // Looks for updates to the launcher and to the instance's version. It gives way to the update button.
-            checkButton = new FlatButton("", ButtonKind.Quiet) { Glyph = "\uE72C", Size = new Size(38, 30), Location = new Point(86, 9) };
-            checkButton.Click += (s, e) => CheckUpdates();
-            tips.SetToolTip(checkButton, "Check for Updates");
-            launcherHolder = new Panel { Dock = DockStyle.Right, Width = 124 };
-            launcherHolder.Controls.Add(launcherButton);
-            launcherHolder.Controls.Add(checkButton);
-            heading.Dock = DockStyle.Fill;
+            sidebar.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 14 });
+            sidebar.Controls.Add(launcherHolder);
+            sidebar.Controls.Add(profilesButton);
+            sidebar.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 2 });
+            sidebar.Controls.Add(settingsButton);
+            var addHolder = new Panel { Dock = DockStyle.Right, Width = 42 };
+            addHolder.Controls.Add(addButton);
             var headingRow = new Panel { Dock = DockStyle.Top, Height = 44 };
             headingRow.Controls.Add(heading);
-            headingRow.Controls.Add(launcherHolder);
+            headingRow.Controls.Add(addHolder);
             sidebar.Controls.Add(headingRow);
             list.BringToFront();
             var divider = new Panel { Dock = DockStyle.Left, Width = 1, BackColor = Theme.Border };
 
-            // Who it is: the name, with icons for its most used tools beside it. The rest are in the more menu,
-            // which is also what a right-click on the instance opens.
+            // Who it is: the name, with More beside it for the rest of what it can do. A right-click on the instance
+            // opens the same menu.
             title = new Label
             {
                 Dock = DockStyle.Fill,
@@ -159,10 +155,8 @@ namespace FuzzyMacroLauncher
                 TextAlign = ContentAlignment.MiddleLeft,
                 AutoEllipsis = true,
             };
-            var toolHolder = new Panel { Dock = DockStyle.Right, Width = 132 };
-            actions.Add(AddIcon(toolHolder, 0, "\uE8AB", "Change Version…", ChangeVersion));
-            openFolder = AddIcon(toolHolder, 1, "\uE8B7", "Open Folder", () => Process.Start("explorer.exe", "\"" + Selected.MacroPath + "\""));
-            moreButton = AddIcon(toolHolder, 2, "\uE712", "More", null);
+            var toolHolder = new Panel { Dock = DockStyle.Right, Width = 38 };
+            moreButton = AddIcon(toolHolder, 0, "\uE712", "More", null);
             moreButton.Click += (s, e) => instanceMenu.Show(moreButton, new Point(moreButton.Width - instanceMenu.PreferredSize.Width, moreButton.Height + 2));
             var titleRow = new Panel { Dock = DockStyle.Top, Height = 52 };
             titleRow.Controls.Add(title);
@@ -171,7 +165,8 @@ namespace FuzzyMacroLauncher
             AddMenuItem("Open Folder", () => Process.Start("explorer.exe", "\"" + Selected.MacroPath + "\""), false);
             AddMenuItem("Health Check…", HealthCheck, false);
             instanceMenu.Items.Add(new ToolStripSeparator());
-            AddMenuItem("Change Version…", ChangeVersion, true);
+            AddMenuItem("Change Version…", () => ChangeVersion(false), true);
+            AddMenuItem("Update from a Commit…", () => ChangeVersion(true), true);
             AddMenuItem("Repair…", Repair, true);
             AddMenuItem("Duplicate", DuplicateInstance, true);
             instanceMenu.Items.Add(new ToolStripSeparator());
@@ -188,16 +183,19 @@ namespace FuzzyMacroLauncher
                 foreach (ToolStripItem item in instanceMenu.Items)
                     if (item is ToolStripMenuItem) item.Enabled = !(item.Tag is bool) || !SelectedRuns;
             };
+            // A click on an instance shows it, even the one already selected.
             list.MouseDown += (s, e) =>
             {
-                if (e.Button != MouseButtons.Right || !list.Enabled) return;
+                if (!list.Enabled) return;
                 int row = list.IndexFromPoint(e.Location);
                 if (row < 0) return;
+                if (e.Button == MouseButtons.Left) ShowInstances();
+                if (e.Button != MouseButtons.Right) return;
                 list.SelectedIndex = row;
                 instanceMenu.Show(list, e.Location);
             };
 
-            // Its version, with the update when there is one.
+            // Its version, with the update when there is one, and Change Version.
             subtitle = new Label
             {
                 AutoSize = false,
@@ -210,9 +208,13 @@ namespace FuzzyMacroLauncher
             updateButton = new FlatButton("Update", ButtonKind.Primary) { Height = 28, Visible = false };
             updateButton.Font = Theme.Type("SemiBold", 9.5f);
             updateButton.Click += (s, e) => UpdateInstance();
+            changeButton = new FlatButton("Change Version", ButtonKind.Quiet) { Height = 28 };
+            changeButton.Font = Theme.Type("Medium", 9.5f);
+            changeButton.Click += (s, e) => ChangeVersion(false);
             subtitleRow = new Panel { Dock = DockStyle.Top, Height = 34 };
             subtitleRow.Controls.Add(subtitle);
             subtitleRow.Controls.Add(updateButton);
+            subtitleRow.Controls.Add(changeButton);
             subtitleRow.Resize += (s, e) => LayoutSubtitle();
 
             // What it's doing: the launch button and the state of the macro. While the launcher works, the
@@ -270,7 +272,7 @@ namespace FuzzyMacroLauncher
             var logPanel = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Border, Padding = new Padding(1) };
             logPanel.Controls.Add(logBox);
 
-            instanceViews.AddRange(new Control[] { play, toolHolder, logHeader, logPanel });
+            instanceViews.AddRange(new Control[] { play, toolHolder, changeButton, logHeader, logPanel });
 
             var main = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Background, Padding = new Padding(44, 40, 44, 24) };
             main.Controls.Add(logPanel);
@@ -279,13 +281,15 @@ namespace FuzzyMacroLauncher
             main.Controls.Add(subtitleRow);
             main.Controls.Add(titleRow);
             profilesPage = new ProfilesPage(launcher);
-            profilesPage.Done = HideProfiles;
             profilesPage.ExportFrom = ExportProfiles;
             profilesPage.ImportInto = ImportProfiles;
             profilesPage.DeleteProfile = DeleteProfileFrom;
             profilesPage.RunningFolder = () => runningFolder;
+            settingsPage = new SettingsPage(launcher);
+            settingsPage.CheckForUpdates = CheckUpdates;
             Controls.Add(main);
             Controls.Add(profilesPage);
+            Controls.Add(settingsPage);
             Controls.Add(divider);
             Controls.Add(sidebar);
             main.BringToFront();
@@ -410,38 +414,46 @@ namespace FuzzyMacroLauncher
             if (!ready)
             {
                 title.Text = "No instances yet";
-                subtitle.Text = "Click New Instance to install Fuzzy Macro, or Add Existing to use a copy you already have.";
+                subtitle.Text = "Install Fuzzy Macro, or add a copy you already have from the + menu.";
             }
             else
             {
                 title.Text = instance.Name;
                 var version = instance.Version;
-                subtitle.Text = version != null ? "Version " + version : "Files missing";
+                var commit = instance.Commit;
+                subtitle.Text = version == null ? "Files missing"
+                    : commit != null ? "Version " + version + ", commit " + commit.Substring(0, 7)
+                    : "Version " + version;
             }
             foreach (var view in instanceViews) view.Visible = ready;
-            play.Text = isRunning ? "Close" : "Launch";
+            // With no instances, the Launch button makes one.
+            play.Visible = true;
+            play.Text = !ready ? "New Instance" : isRunning ? "Close" : "Launch";
             play.Stop = isRunning;
             // Launching another instance while one runs asks to close it, so only a closing macro blocks it.
-            play.Enabled = ready && !busy && !closing;
-            foreach (var button in actions) button.Enabled = ready && !busy && !isRunning;
-            openFolder.Enabled = moreButton.Enabled = ready && !busy;
-            launcherButton.Visible = launcherUpdate != null;
-            checkButton.Visible = launcherUpdate == null;
-            launcherButton.Enabled = checkButton.Enabled = !busy;
+            play.Enabled = !busy && (!ready || !closing);
+            changeButton.Enabled = ready && !busy && !isRunning;
+            moreButton.Enabled = ready && !busy;
+            launcherHolder.Visible = launcherUpdate != null;
+            if (launcherUpdate != null) launcherButton.Text = "Update Launcher to " + launcherUpdate.Version;
+            launcherButton.Enabled = !busy;
             foreach (var button in logButtons) button.Enabled = ready && !busy;
             var update = ready ? UpdateFor(instance) : null;
             updateButton.Visible = update != null;
             if (update != null) updateButton.Text = "Update to " + update.Tag;
             updateButton.Enabled = ready && !busy && !isRunning;
-            newButton.Enabled = addButton.Enabled = !busy;
-            profilesPage.Busy = busy;
+            addButton.Enabled = !busy;
+            profilesButton.Selected = profilesPage.Visible;
+            settingsButton.Selected = settingsPage.Visible;
+            profilesPage.Busy = settingsPage.Busy = busy;
             list.Enabled = !busy;
             list.Invalidate();
             LayoutSubtitle();
             ShowState();
         }
 
-        // The version, then the update button right after it. The empty-state text is long enough to wrap.
+        // The version, then the update button and Change Version right after it. The empty-state text is long enough
+        // to wrap.
         void LayoutSubtitle()
         {
             if (Selected == null)
@@ -454,17 +466,24 @@ namespace FuzzyMacroLauncher
             subtitle.Size = new Size(TextRenderer.MeasureText(subtitle.Text, subtitle.Font).Width + 8, 28);
             updateButton.Size = new Size(TextRenderer.MeasureText(updateButton.Text, updateButton.Font).Width + 32, 28);
             updateButton.Location = new Point(subtitle.Right + 14, 0);
+            changeButton.Size = new Size(TextRenderer.MeasureText(changeButton.Text, changeButton.Font).Width + 32, 28);
+            changeButton.Location = new Point(updateButton.Visible ? updateButton.Right + 10 : subtitle.Right + 14, 0);
         }
 
-        // The newest release that's newer than the instance's version. Betas only count for someone on one, or
-        // who has turned them on.
+        // Whether betas count for the instance: it takes them, or it's on one. A letter after the numbers marks a
+        // beta, like 1.4.1b.
+        static bool TakesBetas(Instance instance)
+        {
+            var version = instance.Version;
+            return instance.Beta || (!string.IsNullOrEmpty(version) && char.IsLetter(version[version.Length - 1]));
+        }
+
+        // The newest release that's newer than the instance's version.
         Release UpdateFor(Instance instance)
         {
             var version = instance.Version;
             if (version == null || releases == null) return null;
-            object showBeta;
-            // A letter after the numbers marks a beta, like 1.4.1b.
-            bool beta = (launcher.Settings().TryGetValue("showBeta", out showBeta) && showBeta is bool && (bool)showBeta) || char.IsLetter(version[version.Length - 1]);
+            bool beta = TakesBetas(instance);
             foreach (var release in releases)
             {
                 if (release.Beta && !beta) continue;
@@ -535,8 +554,7 @@ namespace FuzzyMacroLauncher
 
         void LayoutState()
         {
-            // Without an instance there is no button, so the state takes its place.
-            int left = Selected != null ? 240 : 0;
+            int left = 240;
             int width = Math.Max(120, playRow.ClientSize.Width - left);
             int dotSpace = dotShown ? 20 : 0;
             dot.Location = new Point(left, 24);
@@ -574,7 +592,8 @@ namespace FuzzyMacroLauncher
             using (var brush = new SolidBrush(Theme.Surface)) g.FillRectangle(brush, e.Bounds);
             if (e.Index < 0 || e.Index >= instances.Count) return;
             var instance = instances[e.Index];
-            bool selected = (e.State & DrawItemState.Selected) != 0;
+            // While Profiles or Settings shows, its button in the sidebar has the tint instead.
+            bool selected = (e.State & DrawItemState.Selected) != 0 && !profilesPage.Visible && !settingsPage.Visible;
             var version = instance.Version ?? "Files missing";
             if (running != null && runningFolder == instance.Folder) version += " · " + RunWord();
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -663,11 +682,18 @@ namespace FuzzyMacroLauncher
             });
         }
 
-        // Shows the version picker. Returns the chosen tag, or null when cancelled. When name isn't
-        // null, it also asks for a name and returns it there.
-        string PickVersion(string heading, string button, string current, ref string name)
+        // The version picker's last item, for installing a commit instead of a release.
+        const string CommitChoice = "From a commit…";
+
+        // Shows the version picker for the instance, or for a new one when instance is null. Returns the chosen tag,
+        // or a commit's id with commit set, or null when cancelled. beta is whether Include betas was on. When name
+        // isn't null, it also asks for a name and returns it there.
+        string PickVersion(string heading, string button, Instance instance, ref string name, bool onCommit, out bool commit, out bool beta)
         {
+            commit = beta = false;
             bool askName = name != null;
+            string current = instance != null ? instance.Version : null;
+            string currentCommit = instance != null ? instance.Commit : null;
             var dialog = new Form
             {
                 Text = heading,
@@ -682,50 +708,136 @@ namespace FuzzyMacroLauncher
                 Padding = new Padding(12),
             };
             var layout = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
-            var nameBox = new TextBox { Width = 300, Text = name ?? "", Margin = new Padding(0, 0, 0, 12) };
+            var nameBox = new TextBox { Width = 340, Text = name ?? "", Margin = new Padding(0, 0, 0, 12) };
             if (askName)
             {
                 layout.Controls.Add(new Label { Text = "Name", AutoSize = true });
                 layout.Controls.Add(nameBox);
             }
             layout.Controls.Add(new Label { Text = "Version", AutoSize = true });
-            var versions = new ComboBox { Width = 300, DropDownStyle = ComboBoxStyle.DropDownList, Margin = new Padding(0, 0, 0, 8) };
+            var versions = new ComboBox { Width = 340, DropDownStyle = ComboBoxStyle.DropDownList, Margin = new Padding(0, 0, 0, 8) };
             layout.Controls.Add(versions);
-            object beta;
-            var betaBox = new CheckBox
+            var betas = new CheckBox { Text = "Include betas", AutoSize = true, Checked = instance != null && TakesBetas(instance), Margin = new Padding(0, 0, 0, 12) };
+            layout.Controls.Add(betas);
+            // The releases, without betas unless Include betas is on, and the instance's own version. With only betas
+            // out, those show anyway. The last item installs a commit. What was chosen stays chosen while it's listed.
+            Action fillVersions = () =>
             {
-                Text = "Show beta versions",
-                AutoSize = true,
-                // With nothing but betas to offer, an empty list would leave Create doing nothing.
-                Checked = (launcher.Settings().TryGetValue("showBeta", out beta) && beta is bool && (bool)beta) || releases.All(r => r.Beta),
-                Margin = new Padding(0, 0, 0, 12),
-            };
-            layout.Controls.Add(betaBox);
-
-            Action fill = () =>
-            {
+                var chosen = versions.SelectedItem is Release ? ((Release)versions.SelectedItem).Tag
+                    : versions.SelectedItem != null || currentCommit != null || onCommit ? CommitChoice : current;
+                bool all = betas.Checked || releases.All(r => r.Beta);
                 versions.Items.Clear();
-                Release choice = null;
-                foreach (var release in releases.Where(r => !r.Beta || betaBox.Checked || r.Tag == current))
-                {
-                    versions.Items.Add(release);
-                    if (release.Tag == current || (current == null && choice == null && !release.Beta)) choice = release;
-                }
-                if (choice != null) versions.SelectedItem = choice;
-                else if (versions.Items.Count > 0) versions.SelectedIndex = 0;
+                foreach (var release in releases.Where(r => !r.Beta || all || r.Tag == current)) versions.Items.Add(release);
+                versions.Items.Add(CommitChoice);
+                object found = chosen == CommitChoice ? (object)CommitChoice : versions.Items.OfType<Release>().FirstOrDefault(r => r.Tag == chosen);
+                versions.SelectedItem = found ?? versions.Items[0];
             };
-            betaBox.CheckedChanged += (s, e) =>
+            fillVersions();
+
+            var note = new Label
             {
-                var settings = launcher.Settings();
-                settings["showBeta"] = betaBox.Checked;
-                launcher.SaveSettings(settings);
-                fill();
+                Text = "Commits aren't releases, so they can be unfinished. Your profiles and patterns are kept.",
+                MaximumSize = new Size(340, 0),
+                AutoSize = true,
+                Margin = new Padding(0, 0, 0, 8),
             };
-            fill();
+            // Picking a commit from the lists fills in its hash, which can also be typed.
+            var branchBox = new ComboBox { Width = 340, DropDownStyle = ComboBoxStyle.DropDownList, Margin = new Padding(0, 0, 0, 8) };
+            var commitBox = new ComboBox { Width = 340, DropDownStyle = ComboBoxStyle.DropDownList, Margin = new Padding(0, 0, 0, 8) };
+            var hash = new TextBox { Width = 340, Text = currentCommit ?? "", Margin = new Padding(0, 0, 0, 12) };
+            hash.HandleCreated += (s, e) => SendMessage(hash.Handle, 0x1501, (IntPtr)1, "Commit hash, or pick one above");
+            layout.Controls.Add(note);
+            layout.Controls.Add(branchBox);
+            layout.Controls.Add(commitBox);
+            layout.Controls.Add(hash);
 
             var ok = new FlatButton(button, ButtonKind.Primary) { DialogResult = DialogResult.OK, Size = new Size(110, 38) };
+            Action validate = () =>
+            {
+                ok.Enabled = Equals(versions.SelectedItem, CommitChoice)
+                    ? Regex.IsMatch(hash.Text.Trim(), "^[0-9a-fA-F]{7,40}$")
+                    : versions.SelectedItem is Release;
+            };
+            // Lists a branch's commits, or the first branch's when branch is null, which also lists the branches. It
+            // loads in the background while the dialog stays open, and a newer load wins over a slower one.
+            int load = 0;
+            bool fillingBranches = false;
+            Action<string> loadCommits = branch =>
+            {
+                int mine = ++load;
+                commitBox.Items.Clear();
+                commitBox.Items.Add("Loading commits…");
+                commitBox.SelectedIndex = 0;
+                commitBox.Enabled = false;
+                validate();
+                var thread = new Thread(() =>
+                {
+                    List<string> branches = null;
+                    List<Commit> commits = null;
+                    try
+                    {
+                        if (branch == null) branches = launcher.Branches();
+                        var chosen = branch ?? branches.FirstOrDefault();
+                        if (chosen != null) commits = launcher.Commits(chosen);
+                    }
+                    catch (Exception) { }
+                    try
+                    {
+                        dialog.BeginInvoke((Action)(() =>
+                        {
+                            if (mine != load) return;
+                            if (branches != null && branches.Count > 0)
+                            {
+                                fillingBranches = true;
+                                branchBox.Items.AddRange(branches.ToArray());
+                                branchBox.SelectedIndex = 0;
+                                fillingBranches = false;
+                            }
+                            commitBox.Items.Clear();
+                            if (commits != null && commits.Count > 0) commitBox.Items.Add("Choose a commit");
+                            foreach (var found in commits ?? new List<Commit>())
+                            {
+                                commitBox.Items.Add(found);
+                                if (currentCommit != null && found.Sha.StartsWith(currentCommit)) commitBox.SelectedItem = found;
+                            }
+                            if (commitBox.Items.Count == 0) commitBox.Items.Add(commits != null ? "No commits" : "Couldn't load the commits");
+                            if (commitBox.SelectedIndex < 0) commitBox.SelectedIndex = 0;
+                            commitBox.Enabled = commits != null && commits.Count > 0;
+                            validate();
+                        }));
+                    }
+                    // The dialog closed before the commits came in.
+                    catch (InvalidOperationException) { }
+                });
+                thread.IsBackground = true;
+                thread.Start();
+            };
+            // The commit rows show in place of Include betas while From a commit is chosen. Commits load once the
+            // dialog is up, since their answer comes back through its window.
+            Action arrange = () =>
+            {
+                bool isCommit = Equals(versions.SelectedItem, CommitChoice);
+                betas.Visible = !isCommit;
+                note.Visible = hash.Visible = branchBox.Visible = commitBox.Visible = isCommit;
+                if (isCommit && commitBox.Items.Count == 0 && dialog.IsHandleCreated) loadCommits(null);
+                validate();
+            };
+            versions.SelectedIndexChanged += (s, e) => arrange();
+            betas.CheckedChanged += (s, e) => fillVersions();
+            dialog.Shown += (s, e) => arrange();
+            hash.TextChanged += (s, e) => validate();
+            commitBox.SelectedIndexChanged += (s, e) =>
+            {
+                var picked = commitBox.SelectedItem as Commit;
+                if (picked != null) hash.Text = picked.Sha;
+            };
+            branchBox.SelectedIndexChanged += (s, e) =>
+            {
+                if (!fillingBranches) loadCommits((string)branchBox.SelectedItem);
+            };
+
             var cancel = new FlatButton("Cancel", ButtonKind.Quiet) { DialogResult = DialogResult.Cancel, Size = new Size(110, 38) };
-            var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Width = 300, Margin = new Padding(0) };
+            var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Width = 340, Margin = new Padding(0) };
             buttons.Controls.Add(cancel);
             buttons.Controls.Add(ok);
             layout.Controls.Add(buttons);
@@ -733,15 +845,36 @@ namespace FuzzyMacroLauncher
             dialog.AcceptButton = ok;
             dialog.CancelButton = cancel;
             Theme.Dress(dialog);
+            note.ForeColor = Theme.Dim;
+            arrange();
 
             using (dialog)
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK) return null;
-                var picked = versions.SelectedItem as Release;
-                if (picked == null) return null;
                 if (askName) name = nameBox.Text.Trim().Length > 0 ? nameBox.Text.Trim() : "Fuzzy Macro";
-                return picked.Tag;
+                beta = betas.Checked;
+                if (Equals(versions.SelectedItem, CommitChoice))
+                {
+                    commit = true;
+                    return hash.Text.Trim().ToLowerInvariant();
+                }
+                var release = versions.SelectedItem as Release;
+                return release != null ? release.Tag : null;
             }
+        }
+
+        // Puts what the picker chose into the instance.
+        void Install(string choice, bool commit, Instance instance, Action<bool> done)
+        {
+            Work(report =>
+            {
+                if (commit) launcher.InstallCommit(choice, instance, report);
+                else launcher.InstallRelease(choice, instance, report);
+            }, ok =>
+            {
+                if (ok && commit) SetStatus("Installed commit " + choice.Substring(0, 7) + ".");
+                if (done != null) done(ok);
+            });
         }
 
         #endregion
@@ -753,17 +886,23 @@ namespace FuzzyMacroLauncher
             WithReleases(() =>
             {
                 string name = instances.Count > 0 ? "Fuzzy Macro " + (instances.Count + 1) : "Fuzzy Macro";
-                var tag = PickVersion("New Instance", "Create", null, ref name);
-                if (tag == null) return;
+                bool commit, beta;
+                var choice = PickVersion("New Instance", "Create", null, ref name, false, out commit, out beta);
+                if (choice == null) return;
                 Instance instance;
-                try { instance = launcher.CreateInstance(name); }
+                try
+                {
+                    instance = launcher.CreateInstance(name);
+                    if (beta) launcher.SetBeta(instance, true);
+                }
                 catch (Exception e)
                 {
                     MessageBox.Show(this, e.Message, "Couldn't create the instance", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
+                ShowInstances();
                 Reload(instance.Folder);
-                Work(report => launcher.InstallRelease(tag, instance, report), ok =>
+                Install(choice, commit, instance, ok =>
                 {
                     // Nothing of the user's is in a new instance yet, so a failed one is removed.
                     if (!ok && Directory.Exists(instance.Path)) Directory.Delete(instance.Path, true);
@@ -797,7 +936,12 @@ namespace FuzzyMacroLauncher
             using (var picker = new FolderBrowserDialog { Description = "Choose the Fuzzy Macro folder you already have." })
             {
                 if (picker.ShowDialog(this) != DialogResult.OK) return;
-                try { Reload(launcher.AddInstallation(picker.SelectedPath).Folder); }
+                try
+                {
+                    var instance = launcher.AddInstallation(picker.SelectedPath);
+                    ShowInstances();
+                    Reload(instance.Folder);
+                }
                 catch (LauncherException e) { MessageBox.Show(this, e.Message, "Couldn't add that folder", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
             }
         }
@@ -805,6 +949,11 @@ namespace FuzzyMacroLauncher
         void Play()
         {
             var instance = Selected;
+            if (instance == null)
+            {
+                NewInstance();
+                return;
+            }
             if (SelectedRuns)
             {
                 StopMacro(null);
@@ -1007,15 +1156,18 @@ namespace FuzzyMacroLauncher
             base.OnFormClosing(e);
         }
 
-        void ChangeVersion()
+        void ChangeVersion(bool onCommit)
         {
             var instance = Selected;
             WithReleases(() =>
             {
                 string name = null;
-                var tag = PickVersion("Change the version of “" + instance.Name + "”", "Install", instance.Version, ref name);
-                if (tag == null) return;
-                Work(report => launcher.InstallRelease(tag, instance, report), null);
+                bool commit, beta;
+                var heading = onCommit ? "Update “" + instance.Name + "” from a commit" : "Change the version of “" + instance.Name + "”";
+                var choice = PickVersion(heading, "Install", instance, ref name, onCommit, out commit, out beta);
+                if (choice == null) return;
+                launcher.SetBeta(instance, beta);
+                Install(choice, commit, instance, null);
             });
         }
 
@@ -1148,15 +1300,32 @@ namespace FuzzyMacroLauncher
         // The page where profiles are backed up, restored and shared between instances.
         void ShowProfiles()
         {
-            profilesPage.Note = null;
-            profilesPage.Reload();
+            if (!profilesPage.Visible)
+            {
+                profilesPage.Note = null;
+                profilesPage.Reload();
+            }
             profilesPage.BringToFront();
             profilesPage.Visible = true;
+            settingsPage.Visible = false;
+            RefreshView();
         }
 
-        void HideProfiles()
+        void ShowSettings()
         {
+            settingsPage.Reload();
+            settingsPage.BringToFront();
+            settingsPage.Visible = true;
             profilesPage.Visible = false;
+            RefreshView();
+        }
+
+        // Back to the selected instance from Profiles or Settings.
+        void ShowInstances()
+        {
+            if (!profilesPage.Visible && !settingsPage.Visible) return;
+            profilesPage.Visible = settingsPage.Visible = false;
+            RefreshView();
         }
 
         void DeleteProfileFrom(string name, Instance instance)
@@ -1272,6 +1441,12 @@ namespace FuzzyMacroLauncher
         {
             Work(report =>
             {
+                var commit = instance.Commit;
+                if (commit != null)
+                {
+                    launcher.InstallCommit(commit, instance, report);
+                    return;
+                }
                 var version = instance.Version;
                 if (version == null) throw new LauncherException("Can't tell which version this instance has. Use Change Version to install one.");
                 launcher.InstallRelease(version, instance, report);

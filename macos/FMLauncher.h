@@ -12,8 +12,23 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 // The folder of a Fuzzy Macro the user already had, for an instance added with Add Existing or found
 // automatically. nil for instances the launcher installed itself. Removing such an instance leaves it alone.
 @property (copy) NSString *externalPath;
+// Whether the instance takes betas: the version picker lists them and updates offer them. Saved with -save.
+@property BOOL beta;
 // Read from the macro's files each time, since the macro can update itself. nil when missing.
 - (NSString *)version;
+// The full id of the commit the files came from when they were installed from a commit, and nil
+// once the macro has updated itself or a release was installed over them.
+- (NSString *)commit;
+// Writes the name, folder and update channel to instance.json.
+- (void)save;
+@end
+
+// A commit of the macro, as the version picker lists it.
+@interface FMCommit : NSObject
+@property (copy) NSString *sha;
+@property (copy) NSString *summary;
+// The day it was made, like 2026-12-12.
+@property (copy) NSString *date;
 @end
 
 @interface FMRelease : NSObject
@@ -98,6 +113,12 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 // Releases this Mac can run, newest first.
 - (NSArray<FMRelease *> *)releases:(NSError **)error;
 - (BOOL)installRelease:(NSString *)tag into:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error;
+// The macro's branches, main first.
+- (NSArray<NSString *> *)branches:(NSError **)error;
+// The newest commits on a branch, newest first.
+- (NSArray<FMCommit *> *)commitsOnBranch:(NSString *)branch error:(NSError **)error;
+// Installs the way installRelease does, from a commit. The instance remembers it for Repair.
+- (BOOL)installCommit:(NSString *)sha into:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error;
 // Python from ~/fuzzy-macro-env, downloaded when there is none. replaceEnvironment moves the current
 // one to the Trash first. addonPath is set when the version needs that folder on PYTHONPATH.
 - (NSString *)pythonFor:(FMInstance *)instance replaceEnvironment:(BOOL)replace addonPath:(NSString **)addonPath

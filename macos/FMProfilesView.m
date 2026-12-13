@@ -70,9 +70,8 @@ static const NSInteger FMDeleteItem = 5;
         NSFontAttributeName: FMType(@"Regular", 13), NSForegroundColorAttributeName: FMText}];
     _auto.translatesAutoresizingMaskIntoConstraints = NO;
     _syncButton = [[FMButton alloc] initWithTitle:@"Sync Now" style:FMButtonQuiet target:self action:@selector(syncNow:)];
-    FMButton *doneButton = [[FMButton alloc] initWithTitle:@"Done" style:FMButtonPrimary target:self action:@selector(finish:)];
 
-    for (NSView *view in @[title, _intro, panel, _noteLabel, _auto, _syncButton, doneButton]) [self addSubview:view];
+    for (NSView *view in @[title, _intro, panel, _noteLabel, _auto, _syncButton]) [self addSubview:view];
     [NSLayoutConstraint activateConstraints:@[
         [title.topAnchor constraintEqualToAnchor:self.topAnchor constant:62],
         [title.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:44],
@@ -91,15 +90,11 @@ static const NSInteger FMDeleteItem = 5;
         [_empty.centerYAnchor constraintEqualToAnchor:panel.centerYAnchor],
         [_noteLabel.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
         [_noteLabel.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor],
-        [_noteLabel.bottomAnchor constraintEqualToAnchor:doneButton.topAnchor constant:-14],
+        [_noteLabel.bottomAnchor constraintEqualToAnchor:_syncButton.topAnchor constant:-14],
         [_auto.leadingAnchor constraintEqualToAnchor:title.leadingAnchor],
-        [_auto.centerYAnchor constraintEqualToAnchor:doneButton.centerYAnchor],
-        [doneButton.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor],
-        [doneButton.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-28],
-        [doneButton.widthAnchor constraintEqualToConstant:140],
-        [doneButton.heightAnchor constraintEqualToConstant:44],
-        [_syncButton.trailingAnchor constraintEqualToAnchor:doneButton.leadingAnchor constant:-10],
-        [_syncButton.centerYAnchor constraintEqualToAnchor:doneButton.centerYAnchor],
+        [_auto.centerYAnchor constraintEqualToAnchor:_syncButton.centerYAnchor],
+        [_syncButton.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor],
+        [_syncButton.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-28],
         [_syncButton.widthAnchor constraintEqualToConstant:120],
     ]];
 }
@@ -276,10 +271,6 @@ static const NSInteger FMDeleteItem = 5;
 
 - (void)importItem:(NSMenuItem *)item {
     if (self.importInto) self.importInto(_instances[(NSUInteger)item.tag]);
-}
-
-- (void)finish:(id)sender {
-    if (self.done) self.done();
 }
 
 @end
