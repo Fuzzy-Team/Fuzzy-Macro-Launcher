@@ -183,8 +183,8 @@ static NSString *FMList(NSArray<NSString *> *names) {
     for (NSView *view in @[title, _backupButton, _intro, _panel, _noteLabel, _auto, _syncButton]) [self addSubview:view];
     // The panel is as tall as its rows, up to the room it has, and scrolls past that.
     _panelHeight = [_panel.heightAnchor constraintEqualToConstant:120];
-    // Below the labels' and buttons' own sizes, so they never squeeze.
-    _panelHeight.priority = 700;
+    // Below the window's hold on its size, so a long list scrolls instead of stretching the window.
+    _panelHeight.priority = NSLayoutPriorityDragThatCannotResizeWindow;
     [NSLayoutConstraint activateConstraints:@[
         [title.topAnchor constraintEqualToAnchor:self.topAnchor constant:62],
         [title.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:44],
