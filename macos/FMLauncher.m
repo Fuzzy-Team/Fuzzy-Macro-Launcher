@@ -647,6 +647,86 @@ static NSString *FMScrubSettings(NSString *text) {
     return copy;
 }
 
+#pragma mark Going back
+
+static NSString *FMPreviousPath(FMInstance *instance) {
+    return [instance.path stringByAppendingPathComponent:@"previous"];
+}
+
+// Copies the files the instance's version shipped, not the user's, into folder/macro, with its commit note.
+static BOOL FMSnapshot(FMInstance *instance, NSString *folder) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm removeItemAtPath:folder error:nil];
+    NSString *macro = instance.macroPath;
+    NSString *target = [folder stringByAppendingPathComponent:@"macro"];
+    NSString *shipped = [NSString stringWithContentsOfFile:[instance.path stringByAppendingPathComponent:@"shipped.txt"]
+                                                  encoding:NSUTF8StringEncoding error:nil];
+    NSArray *files = shipped.length ? [shipped componentsSeparatedByString:@"\n"] : FMListFiles(macro);
+    for (NSString *relative in files) {
+        if (!relative.length || FMIsUserData(relative) || [relative containsString:@".."]) continue;
+        // Hidden folders like .git, and Python's caches, aren't part of the version.
+        if ([relative hasPrefix:@"."] || [relative containsString:@"/."] || [relative containsString:@"__pycache__"]) continue;
+        NSString *source = [macro stringByAppendingPathComponent:relative];
+        if (![fm attributesOfItemAtPath:source error:nil]) continue;
+        NSString *copy = [target stringByAppendingPathComponent:relative];
+        if (![fm createDirectoryAtPath:copy.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil]
+            || ![fm copyItemAtPath:source toPath:copy error:nil]) {
+            [fm removeItemAtPath:folder error:nil];
+            return NO;
+        }
+    }
+    if (!FMIsMacro(target)) {
+        [fm removeItemAtPath:folder error:nil];
+        return NO;
+    }
+    [fm copyItemAtPath:FMCommitNote(instance) toPath:[folder stringByAppendingPathComponent:@"commit.txt"] error:nil];
+    return YES;
+}
+
+// Before another version goes in, the current one is kept. If it can't be, the install goes ahead anyway.
+- (void)keepPreviousOf:(FMInstance *)instance {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *previous = FMPreviousPath(instance), *fresh = [previous stringByAppendingString:@".new"];
+    if (!FMSnapshot(instance, fresh)) return;
+    [fm removeItemAtPath:previous error:nil];
+    [fm moveItemAtPath:fresh toPath:previous error:nil];
+}
+
+- (NSString *)previousVersionOf:(FMInstance *)instance {
+    NSString *previous = FMPreviousPath(instance);
+    NSString *version = [[NSString stringWithContentsOfFile:[previous stringByAppendingPathComponent:@"macro/src/webapp/version.txt"]
+                                                   encoding:NSUTF8StringEncoding error:nil]
+                         stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!version.length) return nil;
+    NSArray *note = [[[NSString stringWithContentsOfFile:[previous stringByAppendingPathComponent:@"commit.txt"] encoding:NSUTF8StringEncoding error:nil]
+                      stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] componentsSeparatedByString:@" "];
+    NSString *commit = note.count == 2 && [note[0] isEqualToString:version] && [note[1] length] >= 7 ? note[1] : nil;
+    // Nothing to go back to when it's the same as what's installed.
+    if ([version isEqualToString:instance.version ?: @""] && ((!commit && !instance.commit) || [commit isEqualToString:instance.commit])) return nil;
+    return commit ? [NSString stringWithFormat:@"%@, commit %@", version, [commit substringToIndex:7]] : version;
+}
+
+- (BOOL)goBack:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *previous = FMPreviousPath(instance), *current = [previous stringByAppendingString:@".new"];
+    progress(-1, @"Keeping the current version");
+    if (!FMSnapshot(instance, current)) {
+        if (error) *error = FMError(@"The launcher couldn't keep a copy of the current version, so nothing changed. Check there's free disk space.");
+        return NO;
+    }
+    progress(-1, @"Installing files");
+    if (![self copyRelease:[previous stringByAppendingPathComponent:@"macro"] into:instance error:error]) {
+        [fm removeItemAtPath:current error:nil];
+        return NO;
+    }
+    [fm removeItemAtPath:FMCommitNote(instance) error:nil];
+    [fm copyItemAtPath:[previous stringByAppendingPathComponent:@"commit.txt"] toPath:FMCommitNote(instance) error:nil];
+    // The version it was on becomes the one to go back to.
+    [fm removeItemAtPath:previous error:nil];
+    [fm moveItemAtPath:current toPath:previous error:nil];
+    return YES;
+}
+
 #pragma mark Backups
 
 - (BOOL)backUp:(FMInstance *)instance to:(NSString *)zipPath error:(NSError **)error {
@@ -1067,22 +1147,25 @@ static NSArray<NSString *> *FMProfileNames(NSString *root) {
 // doesn't are removed; the user's profiles and patterns are kept.
 - (BOOL)installRelease:(NSString *)tag into:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error {
     NSString *url = [NSString stringWithFormat:@"%@/archive/refs/tags/%@.zip", MacroRepo, tag];
+    // Repair puts the same version back, which isn't a version to go back to.
+    BOOL keep = instance.version && (![tag isEqualToString:instance.version] || instance.commit);
     BOOL ok = [self installArchive:url named:tag message:[@"Downloading Fuzzy Macro " stringByAppendingString:tag]
-                              into:instance progress:progress error:error];
+                              into:instance keepPrevious:keep progress:progress error:error];
     if (ok) [[NSFileManager defaultManager] removeItemAtPath:FMCommitNote(instance) error:nil];
     return ok;
 }
 
 - (BOOL)installCommit:(NSString *)sha into:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error {
     NSString *url = [NSString stringWithFormat:@"%@/archive/%@.zip", MacroRepo, sha];
+    BOOL keep = instance.version && ![instance.commit isEqualToString:sha];
     if (![self installArchive:url named:sha message:[@"Downloading Fuzzy Macro commit " stringByAppendingString:[sha substringToIndex:MIN(7, sha.length)]]
-                         into:instance progress:progress error:error]) return NO;
+                         into:instance keepPrevious:keep progress:progress error:error]) return NO;
     NSString *note = [NSString stringWithFormat:@"%@ %@", instance.version ?: @"", sha];
     return [note writeToFile:FMCommitNote(instance) atomically:YES encoding:NSUTF8StringEncoding error:error];
 }
 
 - (BOOL)installArchive:(NSString *)url named:(NSString *)name message:(NSString *)message into:(FMInstance *)instance
-              progress:(FMProgress)progress error:(NSError **)error {
+          keepPrevious:(BOOL)keep progress:(FMProgress)progress error:(NSError **)error {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *downloads = [self.root stringByAppendingPathComponent:@"downloads"];
     NSString *zip = [downloads stringByAppendingPathComponent:[name stringByAppendingString:@".zip"]];
@@ -1097,6 +1180,7 @@ static NSArray<NSString *> *FMProfileNames(NSString *root) {
         ok = NO;
         if (error) *error = FMError(@"The download didn't contain Fuzzy Macro.");
     }
+    if (ok && keep) [self keepPreviousOf:instance];
     if (ok) ok = [self copyRelease:[unpacked stringByAppendingPathComponent:top.firstObject] into:instance error:error];
     [fm removeItemAtPath:unpacked error:nil];
     return ok;

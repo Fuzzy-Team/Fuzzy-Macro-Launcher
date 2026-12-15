@@ -82,6 +82,12 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 // the main thread.
 - (FMInstance *)duplicateInstance:(FMInstance *)instance error:(NSError **)error;
 
+// Installing another version keeps the files of the one it replaces, so the instance can go back to it.
+// The version kept, like 1.4.0, or nil when there's none to go back to.
+- (NSString *)previousVersionOf:(FMInstance *)instance;
+// Puts the kept version back, keeping the current one in its place. The user's profiles and patterns stay.
+- (BOOL)goBack:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error;
+
 // A zip of the instance's whole Fuzzy Macro folder, profiles and patterns included. Restoring one makes a
 // new instance from it. These run tools, so call them off the main thread.
 - (BOOL)backUp:(FMInstance *)instance to:(NSString *)zipPath error:(NSError **)error;
