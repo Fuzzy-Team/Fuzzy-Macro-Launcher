@@ -647,6 +647,42 @@ static NSString *FMScrubSettings(NSString *text) {
     return copy;
 }
 
+#pragma mark Backups
+
+- (BOOL)backUp:(FMInstance *)instance to:(NSString *)zipPath error:(NSError **)error {
+    if (!FMIsMacro(instance.macroPath)) {
+        if (error) *error = FMError(@"This instance's files are missing, so there's nothing to back up.");
+        return NO;
+    }
+    [[NSFileManager defaultManager] removeItemAtPath:zipPath error:nil];
+    return FMRun(@"/usr/bin/ditto", @[@"-c", @"-k", @"--keepParent", @"--norsrc", @"--noextattr", instance.macroPath, zipPath], error);
+}
+
+- (FMInstance *)restoreBackup:(NSString *)zipPath error:(NSError **)error {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *folder = [[self.root stringByAppendingPathComponent:@"downloads"] stringByAppendingPathComponent:[NSUUID UUID].UUIDString];
+    BOOL unpacked = FMRun(@"/usr/bin/ditto", @[@"-x", @"-k", zipPath, folder], nil);
+    // The Fuzzy Macro folder is the zip's top folder, or the zip itself.
+    NSString *found = unpacked && FMIsMacro(folder) ? folder : nil;
+    for (NSString *name in [fm contentsOfDirectoryAtPath:folder error:nil]) {
+        NSString *path = [folder stringByAppendingPathComponent:name];
+        if (unpacked && !found && ![name hasPrefix:@"."] && FMIsMacro(path)) found = path;
+    }
+    if (!found) {
+        [fm removeItemAtPath:folder error:nil];
+        if (error) *error = FMError(@"That zip isn't a backup of Fuzzy Macro.");
+        return nil;
+    }
+    FMInstance *instance = [self instanceNamed:zipPath.lastPathComponent.stringByDeletingPathExtension externalPath:nil error:error];
+    BOOL ok = instance && [fm removeItemAtPath:instance.macroPath error:error] && [fm moveItemAtPath:found toPath:instance.macroPath error:error];
+    [fm removeItemAtPath:folder error:nil];
+    if (!ok) {
+        if (instance) [fm removeItemAtPath:instance.path error:nil];
+        return nil;
+    }
+    return instance;
+}
+
 #pragma mark Profiles
 
 static NSString *FMProfilesPath(FMInstance *instance) {

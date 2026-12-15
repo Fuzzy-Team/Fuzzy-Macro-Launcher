@@ -82,6 +82,11 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 // the main thread.
 - (FMInstance *)duplicateInstance:(FMInstance *)instance error:(NSError **)error;
 
+// A zip of the instance's whole Fuzzy Macro folder, profiles and patterns included. Restoring one makes a
+// new instance from it. These run tools, so call them off the main thread.
+- (BOOL)backUp:(FMInstance *)instance to:(NSString *)zipPath error:(NSError **)error;
+- (FMInstance *)restoreBackup:(NSString *)zipPath error:(NSError **)error;
+
 // Profiles. Exporting zips all of the instance's profiles. Importing is in steps, since profiles with the
 // same name are replaced: unpack a zip, ask which names it has, then import. These run tools, so call them
 // off the main thread.
