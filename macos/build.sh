@@ -48,6 +48,14 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>CFBundleVersion</key><string>$VERSION</string>
     <key>LSMinimumSystemVersion</key><string>10.12</string>
     <key>NSHighResolutionCapable</key><true/>
+    <!-- fuzzylauncher://start?instance=Main and the like, for Shortcuts and Stream Decks. -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>Fuzzy Macro Launcher</string>
+            <key>CFBundleURLSchemes</key><array><string>fuzzylauncher</string></array>
+        </dict>
+    </array>
     <key>NSHumanReadableCopyright</key><string>Fuzzy Team</string>
     <!-- macOS asks the app that started the macro for permissions, so this is the launcher. -->
     <key>NSAppleEventsUsageDescription</key><string>Fuzzy Macro opens, closes and arranges Roblox.</string>
