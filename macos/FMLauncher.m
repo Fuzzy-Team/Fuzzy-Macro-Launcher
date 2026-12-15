@@ -517,6 +517,14 @@ static void FMSearch(NSString *root, int depth, NSMutableArray *found) {
 
 #pragma mark Debug export
 
+// The name of the profile the macro uses now.
+static NSString *FMCurrentProfile(FMInstance *instance) {
+    NSString *current = [[NSString stringWithContentsOfFile:[instance.macroPath stringByAppendingPathComponent:@"src/data/user/current_profile.txt"]
+                                                   encoding:NSUTF8StringEncoding error:nil]
+                         stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return current.length && ![current containsString:@"/"] && ![current containsString:@".."] ? current : @"default";
+}
+
 // The webhook, bot token and private server links a profile can hold. The macro's own profile export
 // empties the same ones.
 static BOOL FMIsSensitiveSetting(NSString *key, NSString *value) {
@@ -544,12 +552,8 @@ static NSString *FMScrubSettings(NSString *text) {
     if (![fm createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:error]) return NO;
 
     // The profile as saved, so a profile the macro can't load is still in it.
-    NSString *macro = instance.macroPath;
-    NSString *current = [[NSString stringWithContentsOfFile:[macro stringByAppendingPathComponent:@"src/data/user/current_profile.txt"]
-                                                   encoding:NSUTF8StringEncoding error:nil]
-                         stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    NSString *name = current.length && ![current containsString:@"/"] && ![current containsString:@".."] ? current : @"default";
-    NSString *profile = [macro stringByAppendingPathComponent:[@"settings/profiles" stringByAppendingPathComponent:name]];
+    NSString *name = FMCurrentProfile(instance);
+    NSString *profile = [instance.macroPath stringByAppendingPathComponent:[@"settings/profiles" stringByAppendingPathComponent:name]];
     if ([fm fileExistsAtPath:profile]) {
         NSString *target = [folder stringByAppendingPathComponent:[@"profile" stringByAppendingPathComponent:name]];
         [fm createDirectoryAtPath:target withIntermediateDirectories:YES attributes:nil error:nil];
@@ -796,6 +800,24 @@ static NSArray<NSString *> *FMProfileNames(NSString *root) {
     add(@"Google Chrome access", !blocked, blocked ? @"macOS blocks the launcher from Chrome's files. In System Settings, Privacy & Security, "
                                                     "Files & Folders, turn on Google Chrome under Fuzzy Macro Launcher."
                                                   : @"Allowed");
+
+    NSString *home = NSHomeDirectory();
+    BOOL roblox = [fm fileExistsAtPath:@"/Applications/Roblox.app"] || [fm fileExistsAtPath:[home stringByAppendingPathComponent:@"Applications/Roblox.app"]];
+    add(@"Roblox", roblox, roblox ? @"Installed" : @"Roblox isn't in your Applications folder. Install it from roblox.com.");
+
+    // 1080p mode runs Roblox on Fuzzy Display, which ships inside the macro.
+    NSString *general = [NSString stringWithContentsOfFile:[instance.macroPath stringByAppendingPathComponent:
+                         [NSString stringWithFormat:@"settings/profiles/%@/generalsettings.txt", FMCurrentProfile(instance)]]
+                                                  encoding:NSUTF8StringEncoding error:nil];
+    if ([[general componentsSeparatedByString:@"\n"] containsObject:@"use_1080p_virtual_display=True"]) {
+        NSString *assets = [instance.macroPath stringByAppendingPathComponent:@"assets/fuzzy-display"];
+        NSDictionary *manifest = FMReadJSON([assets stringByAppendingPathComponent:@"manifest.json"]);
+        BOOL intact = [manifest isKindOfClass:[NSDictionary class]] && [manifest[@"sha256"] isKindOfClass:[NSString class]]
+            && [FMSHA256([assets stringByAppendingPathComponent:@"FuzzyDisplay.tar.gz"]) isEqualToString:manifest[@"sha256"]];
+        BOOL recent = [NSProcessInfo processInfo].operatingSystemVersion.majorVersion >= 13;
+        add(@"Fuzzy Display", intact && recent, !recent ? @"1080p mode needs macOS 13 or later. Turn it off in the macro's settings."
+            : intact ? @"Ready for 1080p mode" : @"Its files are missing or damaged. Repair Install puts them back.");
+    }
 
     double gigabytes =[[fm attributesOfFileSystemForPath:self.root error:nil][NSFileSystemFreeSize] doubleValue] / 1e9;
     add(@"Disk space", gigabytes >= 1, [NSString stringWithFormat:@"%.1f GB free%@", gigabytes,
