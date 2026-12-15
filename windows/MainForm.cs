@@ -118,6 +118,7 @@ namespace FuzzyMacroLauncher
             tips.SetToolTip(addButton, "New Instance or Add Existing");
             addMenu.Items.Add("New Instance…", null, (s, e) => NewInstance());
             addMenu.Items.Add("Add Existing…", null, (s, e) => AddExisting());
+            addMenu.Items.Add("Restore a Backup…", null, (s, e) => RestoreBackup());
             profilesButton = new FlatButton("Profiles", ButtonKind.Nav) { Glyph = "\uE77B", Dock = DockStyle.Bottom, Height = 36 };
             profilesButton.Click += (s, e) => ShowProfiles();
             settingsButton = new FlatButton("Settings", ButtonKind.Nav) { Glyph = "\uE713", Dock = DockStyle.Bottom, Height = 36 };
@@ -177,6 +178,7 @@ namespace FuzzyMacroLauncher
             AddMenuItem("Update from a Commit…", () => ChangeVersion(true), true);
             AddMenuItem("Repair…", Repair, true);
             AddMenuItem("Duplicate", DuplicateInstance, true);
+            AddMenuItem("Back Up…", BackUp, false);
             instanceMenu.Items.Add(new ToolStripSeparator());
             AddMenuItem("Rename…", RenameInstance, true);
             deleteItem.Click += (s, e) => DeleteInstance();
@@ -1666,6 +1668,55 @@ namespace FuzzyMacroLauncher
             });
             thread.IsBackground = true;
             thread.Start();
+        }
+
+        #endregion
+
+        #region Backups
+
+        void BackUp()
+        {
+            var instance = Selected;
+            using (var dialog = new SaveFileDialog
+            {
+                FileName = FileSafe(instance.Name) + " backup " + DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".zip",
+                Filter = "Zip file (*.zip)|*.zip",
+            })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                var path = dialog.FileName;
+                Work(report =>
+                {
+                    report(-1, "Backing up");
+                    launcher.BackUp(instance, path);
+                }, ok =>
+                {
+                    if (!ok) return;
+                    Process.Start("explorer.exe", "/select,\"" + path + "\"");
+                    SetStatus("Saved the backup.");
+                });
+            }
+        }
+
+        void RestoreBackup()
+        {
+            using (var dialog = new OpenFileDialog { Title = "Choose a backup of Fuzzy Macro. It becomes a new instance.", Filter = "Zip file (*.zip)|*.zip" })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                var zip = dialog.FileName;
+                Instance restored = null;
+                ShowInstances();
+                Work(report =>
+                {
+                    report(-1, "Restoring the backup");
+                    restored = launcher.RestoreBackup(zip);
+                }, ok =>
+                {
+                    if (!ok) return;
+                    Reload(restored.Folder);
+                    SetStatus("Made “" + restored.Name + "” from the backup.");
+                });
+            }
         }
 
         #endregion

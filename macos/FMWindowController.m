@@ -923,6 +923,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     NSMenu *menu = [NSMenu new];
     [menu addItemWithTitle:@"New Instance…" action:@selector(newInstance:) keyEquivalent:@""].target = self;
     [menu addItemWithTitle:@"Add Existing…" action:@selector(addExisting:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"Restore a Backup…" action:@selector(restoreBackup:) keyEquivalent:@""].target = self;
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, NSHeight(sender.bounds) + 4) inView:sender];
 }
 
@@ -1505,7 +1506,9 @@ static BOOL FMIsCommitHash(NSString *text) {
     if (action == @selector(showSettings:)) return _launcher.platform && _setup.hidden;
     if (action == @selector(newInstance:) || action == @selector(addExisting:)) return _launcher.platform && _setup.hidden && !_busy;
     BOOL ready = _launcher.platform && [self selected] && _setup.hidden && !_busy;
-    if (action == @selector(openFolder:) || action == @selector(healthCheck:)) return ready;
+    if (action == @selector(restoreBackup:)) return _launcher.platform && _setup.hidden && !_busy;
+    if (action == @selector(openFolder:) || action == @selector(healthCheck:) ||
+        action == @selector(backUp:)) return ready;
     // The rest change the instance, so they wait for its macro to close.
     if (action == @selector(duplicate:) || action == @selector(changeVersion:) || action == @selector(updateFromCommit:) ||
         action == @selector(repair:) || action == @selector(rename:) || action == @selector(delete:)) return ready && ![self selectedRuns];
@@ -1536,6 +1539,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     add(@"Update from a Commit…", @selector(updateFromCommit:));
     add(@"Repair…", @selector(repair:));
     add(@"Duplicate", @selector(duplicate:));
+    add(@"Back Up…", @selector(backUp:));
     [menu addItem:[NSMenuItem separatorItem]];
     add(@"Rename…", @selector(rename:));
     // An instance for a copy the user already had only forgets it; the files stay.
@@ -1608,6 +1612,52 @@ static BOOL FMIsCommitHash(NSString *text) {
             [self showState];
         });
     });
+}
+
+#pragma mark - Backups
+
+- (void)backUp:(id)sender {
+    FMInstance *instance = [self selected];
+    NSDateFormatter *formatter = [NSDateFormatter new];
+    formatter.dateFormat = @"yyyy-MM-dd";
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.nameFieldStringValue = [NSString stringWithFormat:@"%@ backup %@.zip", instance.name, [formatter stringFromDate:[NSDate date]]];
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSModalResponseOK) return;
+        NSURL *url = panel.URL;
+        [self work:^BOOL(FMProgress progress, NSError **error) {
+            progress(-1, @"Backing up");
+            return [self->_launcher backUp:instance to:url.path error:error];
+        } done:^(BOOL ok) {
+            if (!ok) return;
+            [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[url]];
+            [self setStatus:@"Saved the backup."];
+        }];
+    }];
+}
+
+- (void)restoreBackup:(id)sender {
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.canChooseFiles = YES;
+    panel.canChooseDirectories = NO;
+    panel.allowedFileTypes = @[@"zip"];
+    panel.message = @"Choose a backup of Fuzzy Macro. It becomes a new instance.";
+    panel.prompt = @"Restore";
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSModalResponseOK) return;
+        NSString *zip = panel.URL.path;
+        __block FMInstance *instance = nil;
+        [self showInstances];
+        [self work:^BOOL(FMProgress progress, NSError **error) {
+            progress(-1, @"Restoring the backup");
+            instance = [self->_launcher restoreBackup:zip error:error];
+            return instance != nil;
+        } done:^(BOOL ok) {
+            if (!ok) return;
+            [self reloadSelecting:instance.folder];
+            [self setStatus:[NSString stringWithFormat:@"Made “%@” from the backup.", instance.name]];
+        }];
+    }];
 }
 
 #pragma mark - Log and window

@@ -663,6 +663,74 @@ namespace FuzzyMacroLauncher
 
         #endregion
 
+        #region Backups
+
+        // A zip of the instance's whole Fuzzy Macro folder, profiles and patterns included. Files the macro has open
+        // are read shared, so a backup works while it runs.
+        public void BackUp(Instance instance, string zipPath)
+        {
+            var macro = instance.MacroPath;
+            if (!IsMacro(macro)) throw new LauncherException("This instance's files are missing, so there's nothing to back up.");
+            if (File.Exists(zipPath)) File.Delete(zipPath);
+            var top = Path.GetFileName(macro.TrimEnd('\\'));
+            using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+            {
+                foreach (var relative in ListFiles(macro))
+                {
+                    var path = Path.Combine(macro, relative.Replace('/', '\\'));
+                    var entry = zip.CreateEntry(top + "/" + relative, CompressionLevel.Optimal);
+                    // Profile syncing goes by file dates, so a restored backup keeps them.
+                    var date = File.GetLastWriteTime(path);
+                    entry.LastWriteTime = date.Year >= 1980 ? date : new DateTime(1980, 1, 1);
+                    using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var output = entry.Open())
+                    {
+                        input.CopyTo(output);
+                    }
+                }
+            }
+        }
+
+        // A new instance from a backup, named after the zip. This copies files, so call it off the UI thread.
+        public Instance RestoreBackup(string zipPath)
+        {
+            var folder = Path.Combine(Downloads, Guid.NewGuid().ToString("N"));
+            const string notBackup = "That zip isn't a backup of Fuzzy Macro.";
+            try
+            {
+                try { ZipFile.ExtractToDirectory(zipPath, folder); }
+                catch (Exception e) when (e is InvalidDataException || e is IOException || e is UnauthorizedAccessException || e is NotSupportedException)
+                {
+                    throw new LauncherException(notBackup);
+                }
+                // The Fuzzy Macro folder is the zip's top folder, or the zip itself.
+                var found = IsMacro(folder) ? folder : null;
+                foreach (var path in Directory.GetDirectories(folder))
+                {
+                    if (found == null && !Path.GetFileName(path).StartsWith(".") && IsMacro(path)) found = path;
+                }
+                if (found == null) throw new LauncherException(notBackup);
+                var instance = CreateInstance(Path.GetFileNameWithoutExtension(zipPath));
+                try
+                {
+                    DeleteFolder(instance.MacroPath);
+                    Directory.Move(found, instance.MacroPath);
+                }
+                catch
+                {
+                    DeleteFolder(instance.Path);
+                    throw;
+                }
+                return instance;
+            }
+            finally
+            {
+                DeleteFolder(folder);
+            }
+        }
+
+        #endregion
+
         #region Profiles
 
         static string ProfilesPath(Instance instance)
