@@ -10,6 +10,7 @@ static NSString *const ManifestURL = @"https://raw.githubusercontent.com/Fuzzy-T
 // The launcher's own releases are read from github.com, which has no hourly limit like the API does.
 static NSString *const LauncherLatestPage = @"https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/latest";
 static NSString *const LauncherDownloadURL = @"https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/download";
+static NSString *const LauncherReleaseAPI = @"https://api.github.com/repos/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/tags/";
 
 static NSError *FMError(NSString *message) {
     return [NSError errorWithDomain:@"FuzzyMacroLauncher" code:1 userInfo:@{NSLocalizedDescriptionKey: message}];
@@ -993,6 +994,10 @@ static NSArray<NSString *> *FMProfileNames(NSString *root) {
     FMLauncherUpdate *update = [FMLauncherUpdate new];
     update.version = version;
     update.url = [NSString stringWithFormat:@"%@/%@/Fuzzy-Macro-Launcher-%@-macOS.zip", LauncherDownloadURL, tag, version];
+    // What's new is only on the API. Without it, the update is still offered.
+    NSData *data = FMGet([LauncherReleaseAPI stringByAppendingString:tag], nil);
+    NSDictionary *release = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if ([release isKindOfClass:[NSDictionary class]] && [release[@"body"] isKindOfClass:[NSString class]]) update.notes = release[@"body"];
     return update;
 }
 

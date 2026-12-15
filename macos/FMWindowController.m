@@ -1466,7 +1466,9 @@ static BOOL FMIsCommitHash(NSString *text) {
     if (!update || _busy) return;
     NSAlert *alert = FMAlert();
     alert.messageText = [NSString stringWithFormat:@"Update the launcher to %@?", update.version];
-    alert.informativeText = [NSString stringWithFormat:@"It's on %@ now. The launcher restarts when the update is in.", _launcher.launcherVersion];
+    alert.informativeText = [NSString stringWithFormat:@"It's on %@ now. The launcher restarts when the update is in.%@", _launcher.launcherVersion,
+                             update.notes.length ? @"\n\nWhat's new:" : @""];
+    if (update.notes.length) alert.accessoryView = FMNotes(update.notes);
     [alert addButtonWithTitle:@"Update"];
     [alert addButtonWithTitle:@"Cancel"];
     [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {

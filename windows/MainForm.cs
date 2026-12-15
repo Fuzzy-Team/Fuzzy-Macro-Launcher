@@ -1251,8 +1251,10 @@ namespace FuzzyMacroLauncher
         {
             var update = launcherUpdate;
             if (update == null || busy) return;
+            var notes = update.Notes.Trim();
             var choice = Dialogs.Choose(this, "Update the launcher to " + update.Version + "?",
-                "It's on " + Launcher.LauncherVersion + " now. The launcher restarts when the update is in.", "Update", "Cancel");
+                "It's on " + Launcher.LauncherVersion + " now. The launcher restarts when the update is in." + (notes.Length > 0 ? "\n\nWhat's new:" : ""),
+                new DialogOptions { Details = notes }, "Update", "Cancel");
             if (choice != 0) return;
             string exe = null;
             Work(report => exe = launcher.InstallLauncher(update, report), ok =>

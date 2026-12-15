@@ -42,6 +42,8 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 @interface FMLauncherUpdate : NSObject
 @property (copy) NSString *version;
 @property (copy) NSString *url;
+// The release's text on GitHub, or nil when it couldn't be read.
+@property (copy) NSString *notes;
 @end
 
 @interface FMLauncher : NSObject

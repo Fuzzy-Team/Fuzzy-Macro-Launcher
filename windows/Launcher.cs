@@ -57,6 +57,8 @@ namespace FuzzyMacroLauncher
     {
         public string Version;
         public string Url;
+        // The release's text on GitHub, or empty when it couldn't be read.
+        public string Notes = "";
     }
 
     // One line of the health check.
@@ -155,6 +157,7 @@ namespace FuzzyMacroLauncher
         const string LauncherLatestPage = "https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/latest";
         const string LauncherDownloadUrl = "https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/download";
         const string ManifestUrl = "https://raw.githubusercontent.com/Fuzzy-Team/Fuzzy-Macro-Launcher/main/runtimes.json";
+        const string LauncherReleaseApi = "https://api.github.com/repos/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/tags/";
         public const string Platform = "windows-x64";
 
         public readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Fuzzy Macro Launcher");
@@ -1107,11 +1110,22 @@ namespace FuzzyMacroLauncher
             var tag = FinalUrl(LauncherLatestPage).Segments.Last().TrimEnd('/');
             var version = tag.StartsWith("v") ? tag.Substring(1) : tag;
             if (!Versions.IsVersion(version) || Versions.Compare(version, LauncherVersion) <= 0) return null;
-            return new LauncherRelease
+            var update = new LauncherRelease
             {
                 Version = version,
                 Url = LauncherDownloadUrl + "/" + tag + "/Fuzzy-Macro-Launcher-" + version + "-Windows.zip",
             };
+            // What's new is only on the API. Without it, the update is still offered.
+            try
+            {
+                var release = Json.DeserializeObject(GetText(LauncherReleaseApi + tag)) as Dictionary<string, object>;
+                object body;
+                if (release != null && release.TryGetValue("body", out body) && body is string) update.Notes = (string)body;
+            }
+            catch (LauncherException) { }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            return update;
         }
 
         // Downloads the update and puts it in place of the running launcher. A running program can be renamed
