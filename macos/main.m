@@ -5,7 +5,10 @@
 @property (strong) FMWindowController *controller;
 @end
 
-@implementation FMAppDelegate
+@implementation FMAppDelegate {
+    // A link that opened the launcher, held until the window is ready.
+    NSURL *_pendingLink;
+}
 
 static NSMenuItem *FMMenu(NSString *title, NSArray<NSMenuItem *> *items) {
     NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
@@ -16,6 +19,20 @@ static NSMenuItem *FMMenu(NSString *title, NSArray<NSMenuItem *> *items) {
 
 static NSMenuItem *FMItem(NSString *title, SEL action, NSString *key) {
     return [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:key];
+}
+
+// Links arrive as an Apple event, which has to be handled from before launching ends to catch the one that
+// opened the launcher.
+- (void)applicationWillFinishLaunching:(NSNotification *)notification {
+    [[NSAppleEventManager sharedAppleEventManager] setEventHandler:self andSelector:@selector(openLink:reply:)
+                                                     forEventClass:kInternetEventClass andEventID:kAEGetURL];
+}
+
+- (void)openLink:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply {
+    NSURL *url = [NSURL URLWithString:[event paramDescriptorForKeyword:keyDirectObject].stringValue ?: @""];
+    if (!url) return;
+    if (self.controller) [self.controller openLink:url];
+    else _pendingLink = url;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
@@ -51,6 +68,8 @@ static NSMenuItem *FMItem(NSString *title, SEL action, NSString *key) {
     self.controller = [FMWindowController new];
     [self.controller showWindow:nil];
     [NSApp activateIgnoringOtherApps:YES];
+    if (_pendingLink) [self.controller openLink:_pendingLink];
+    _pendingLink = nil;
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {

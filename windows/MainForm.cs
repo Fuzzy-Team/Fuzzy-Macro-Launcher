@@ -96,6 +96,9 @@ namespace FuzzyMacroLauncher
         // trayHider hides it.
         readonly NotifyIcon tray = new NotifyIcon();
         readonly System.Windows.Forms.Timer trayHider = new System.Windows.Forms.Timer { Interval = 15000 };
+        // Takes the links other launchers forward, and the link that opened this one.
+        Program.Listener listener;
+        readonly string startLink;
         readonly ToolStripMenuItem goBackItem = new ToolStripMenuItem();
         string logFolder;
         long logOffset;
@@ -103,8 +106,9 @@ namespace FuzzyMacroLauncher
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, string lParam);
 
-        public MainForm()
+        public MainForm(string link)
         {
+            startLink = link;
             Text = "Fuzzy Macro Launcher";
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             tray.Icon = Icon;
@@ -193,6 +197,7 @@ namespace FuzzyMacroLauncher
             AddMenuItem("Open Folder", () => Process.Start("explorer.exe", "\"" + Selected.MacroPath + "\""), false);
             AddMenuItem("Health Check…", HealthCheck, false);
             AddMenuItem("Schedule…", ScheduleInstance, false);
+            AddMenuItem("Copy Start Link", CopyStartLink, false);
             instanceMenu.Items.Add(new ToolStripSeparator());
             AddMenuItem("Change Version…", () => ChangeVersion(false), true);
             AddMenuItem("Update from a Commit…", () => ChangeVersion(true), true);
@@ -355,18 +360,22 @@ namespace FuzzyMacroLauncher
             base.OnShown(e);
             LayoutSubtitle();
             LayoutState();
-            // The entry names where the exe is, which changes if it moves.
+            // These name where the exe is, which changes if it moves.
+            Launcher.RegisterLinks();
             if (launcher.OpensAtLogin) launcher.OpensAtLogin = true;
+            listener = new Program.Listener(message => Post(() => Forwarded(message)));
             FindExisting();
             CheckForUpdates();
             CheckLauncher();
             updatesCheckedAt = DateTime.UtcNow;
             ticker.Start();
+            if (startLink != null) OpenLink(startLink);
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             base.OnFormClosed(e);
+            if (listener != null) listener.Dispose();
             // The icon would stay in the notification area until the mouse passes over it.
             trayHider.Dispose();
             tray.Visible = false;
@@ -1325,7 +1334,8 @@ namespace FuzzyMacroLauncher
             {
                 if (!ok) return;
                 updatingLauncher = true;
-                try { Process.Start(exe); }
+                // The new launcher waits for this one to close before it takes over.
+                try { Process.Start(exe, "--restarted"); }
                 catch (Exception e)
                 {
                     updatingLauncher = false;
@@ -1738,6 +1748,13 @@ namespace FuzzyMacroLauncher
             tray.Visible = trayHider.Enabled;
         }
 
+        void ShowLauncher()
+        {
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Show();
+            Activate();
+        }
+
         // A notification, when Settings allows them, as a balloon from the notification area icon, which is only there
         // for a moment. Windows doesn't hold one back while the launcher is in front, so this does, since the window
         // already says it.
@@ -1955,6 +1972,60 @@ namespace FuzzyMacroLauncher
                 Width = 110,
                 Margin = new Padding(8, 0, 0, 6),
             };
+        }
+
+        // A link that starts the instance, for a shortcut, Task Scheduler or a Stream Deck.
+        void CopyStartLink()
+        {
+            var instance = Selected;
+            try { Clipboard.SetText("fuzzylauncher://start?instance=" + Uri.EscapeDataString(instance.Name)); }
+            catch (ExternalException e)
+            {
+                MessageBox.Show(this, e.Message, "Couldn't copy the link", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            SetStatus("Copied a link that starts “" + instance.Name + "”. Open it from a shortcut, Task Scheduler or a Stream Deck.");
+        }
+
+        // What a launcher started later forwards: a link, or nothing, which brings this window to the front.
+        void Forwarded(string message)
+        {
+            if (message.Trim().Length == 0) ShowLauncher();
+            else OpenLink(message.Trim());
+        }
+
+        // fuzzylauncher://launch opens an instance's macro, start also starts it, and close closes whatever runs.
+        // ?instance= names the instance; without it, the selected one.
+        void OpenLink(string text)
+        {
+            Uri url;
+            if (!Uri.TryCreate(text, UriKind.Absolute, out url) || !string.Equals(url.Scheme, "fuzzylauncher", StringComparison.OrdinalIgnoreCase)) return;
+            var action = url.Host.ToLowerInvariant();
+            if (action == "close")
+            {
+                if (running != null) StopMacro(null);
+                return;
+            }
+            if (action != "launch" && action != "start") return;
+            string name = null;
+            foreach (var pair in url.Query.TrimStart('?').Split('&'))
+            {
+                var parts = pair.Split(new[] { '=' }, 2);
+                if (parts.Length == 2 && Uri.UnescapeDataString(parts[0]) == "instance") name = Uri.UnescapeDataString(parts[1]);
+            }
+            var instance = name != null ? instances.FirstOrDefault(i => string.Equals(i.Name, name, StringComparison.CurrentCultureIgnoreCase)) : Selected;
+            if (instance == null)
+            {
+                var missing = name != null ? "There's no instance named “" + name + "”." : "There are no instances yet.";
+                Notify("Fuzzy Macro didn't launch", missing);
+                SetStatus(missing);
+                return;
+            }
+            if (running != null && runningFolder == instance.Folder) return;
+            var problem = LaunchFromOutside(instance, action == "start");
+            if (problem == null) return;
+            Notify("“" + instance.Name + "” didn't launch", problem);
+            SetStatus(problem);
         }
 
         #endregion

@@ -1585,7 +1585,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     BOOL ready = _launcher.platform && [self selected] && _setup.hidden && !_busy;
     if (action == @selector(restoreBackup:)) return _launcher.platform && _setup.hidden && !_busy;
     if (action == @selector(openFolder:) || action == @selector(healthCheck:) || action == @selector(schedule:) ||
-        action == @selector(backUp:)) return ready;
+        action == @selector(copyStartLink:) || action == @selector(backUp:)) return ready;
     // The rest change the instance, so they wait for its macro to close.
     if (action == @selector(duplicate:) || action == @selector(changeVersion:) || action == @selector(updateFromCommit:) ||
         action == @selector(goBack:) || action == @selector(repair:) || action == @selector(rename:) || action == @selector(delete:)) return ready && ![self selectedRuns];
@@ -1612,6 +1612,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     add(@"Open Folder", @selector(openFolder:));
     add(@"Health Check…", @selector(healthCheck:));
     add(@"Schedule…", @selector(schedule:));
+    add(@"Copy Start Link", @selector(copyStartLink:));
     [menu addItem:[NSMenuItem separatorItem]];
     add(@"Change Version…", @selector(changeVersion:));
     add(@"Update from a Commit…", @selector(updateFromCommit:));
@@ -1823,6 +1824,45 @@ static BOOL FMIsCommitHash(NSString *text) {
     instance.scheduleStop = scheduled ? time(stop) : nil;
     [instance save];
     [self reloadSelecting:instance.folder];
+}
+
+// A link that starts the instance, for Shortcuts, Terminal or a Stream Deck.
+- (void)copyStartLink:(id)sender {
+    FMInstance *instance = [self selected];
+    NSString *name = [instance.name stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet].mutableCopy];
+    name = [name stringByReplacingOccurrencesOfString:@"&" withString:@"%26"];
+    [[NSPasteboard generalPasteboard] clearContents];
+    [[NSPasteboard generalPasteboard] setString:[@"fuzzylauncher://start?instance=" stringByAppendingString:name] forType:NSPasteboardTypeString];
+    [self setStatus:[NSString stringWithFormat:@"Copied a link that starts “%@”. Open it from Shortcuts, Terminal or a Stream Deck.", instance.name]];
+}
+
+// fuzzylauncher://launch opens an instance's macro, start also starts it, and close closes whatever runs.
+// ?instance= names the instance; without it, the selected one.
+- (void)openLink:(NSURL *)url {
+    NSString *action = url.host.lowercaseString;
+    if ([action isEqualToString:@"close"]) {
+        if (_task) [self stop];
+        return;
+    }
+    if (![action isEqualToString:@"launch"] && ![action isEqualToString:@"start"]) return;
+    NSString *name = nil;
+    for (NSURLQueryItem *item in [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].queryItems) {
+        if ([item.name isEqualToString:@"instance"]) name = item.value;
+    }
+    FMInstance *instance = name ? nil : [self selected];
+    for (FMInstance *candidate in _instances) {
+        if (name && [candidate.name caseInsensitiveCompare:name] == NSOrderedSame) instance = candidate;
+    }
+    if (!instance) {
+        NSString *problem = name ? [NSString stringWithFormat:@"There's no instance named “%@”.", name] : @"There are no instances yet.";
+        [self notify:@"Fuzzy Macro didn't launch" body:problem];
+        return [self setStatus:problem];
+    }
+    if (_task && [_runningFolder isEqualToString:instance.folder]) return;
+    NSString *problem = [self launchFromOutside:instance autostart:[action isEqualToString:@"start"]];
+    if (!problem) return;
+    [self notify:[NSString stringWithFormat:@"“%@” didn't launch", instance.name] body:problem];
+    [self setStatus:problem];
 }
 
 #pragma mark - Going back and backups

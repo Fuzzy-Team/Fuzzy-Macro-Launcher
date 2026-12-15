@@ -413,7 +413,7 @@ namespace FuzzyMacroLauncher
             }
         }
 
-        #region Open when Windows starts
+        #region Open when Windows starts and links
 
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
@@ -444,6 +444,23 @@ namespace FuzzyMacroLauncher
                 catch (System.Security.SecurityException) { }
                 catch (IOException) { }
             }
+        }
+
+        // Makes fuzzylauncher:// links open this exe. It's done each time the launcher opens in case the exe moved.
+        public static void RegisterLinks()
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Classes\fuzzylauncher"))
+                {
+                    key.SetValue("", "URL:Fuzzy Macro Launcher");
+                    key.SetValue("URL Protocol", "");
+                    using (var command = key.CreateSubKey(@"shell\open\command")) command.SetValue("", "\"" + ExePath + "\" \"%1\"");
+                }
+            }
+            catch (UnauthorizedAccessException) { }
+            catch (System.Security.SecurityException) { }
+            catch (IOException) { }
         }
 
         #endregion
