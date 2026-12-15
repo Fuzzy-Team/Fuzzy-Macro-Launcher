@@ -84,6 +84,7 @@ namespace FuzzyMacroLauncher
         string usageFolder;
         DateTime usageCheckedAt;
         bool measuring;
+        readonly ToolStripMenuItem goBackItem = new ToolStripMenuItem();
         string logFolder;
         long logOffset;
 
@@ -176,6 +177,9 @@ namespace FuzzyMacroLauncher
             instanceMenu.Items.Add(new ToolStripSeparator());
             AddMenuItem("Change Version…", () => ChangeVersion(false), true);
             AddMenuItem("Update from a Commit…", () => ChangeVersion(true), true);
+            goBackItem.Click += (s, e) => GoBack();
+            goBackItem.Tag = true;
+            instanceMenu.Items.Add(goBackItem);
             AddMenuItem("Repair…", Repair, true);
             AddMenuItem("Duplicate", DuplicateInstance, true);
             AddMenuItem("Back Up…", BackUp, false);
@@ -190,6 +194,9 @@ namespace FuzzyMacroLauncher
                 if (!ready) { e.Cancel = true; return; }
                 // An instance for a copy the user already had only forgets it; the files stay.
                 deleteItem.Text = Selected.ExternalPath != null ? "Remove…" : "Delete…";
+                var previous = launcher.PreviousVersionOf(Selected);
+                goBackItem.Visible = previous != null;
+                if (previous != null) goBackItem.Text = "Go Back to " + previous + "…";
                 foreach (ToolStripItem item in instanceMenu.Items)
                     if (item is ToolStripMenuItem) item.Enabled = !(item.Tag is bool) || !SelectedRuns;
             };
@@ -1672,7 +1679,22 @@ namespace FuzzyMacroLauncher
 
         #endregion
 
-        #region Backups
+        #region Going back and backups
+
+        void GoBack()
+        {
+            var instance = Selected;
+            var previous = launcher.PreviousVersionOf(instance);
+            if (previous == null) return;
+            var choice = Dialogs.Choose(this, "Go back to " + previous + "?",
+                "“" + instance.Name + "” is on " + instance.Version + " now. Your profiles and patterns are kept, and you can come back the same way.",
+                "Go Back", "Cancel");
+            if (choice != 0) return;
+            Work(report => launcher.GoBack(instance, report), ok =>
+            {
+                if (ok) SetStatus("Went back to " + previous + ".");
+            });
+        }
 
         void BackUp()
         {

@@ -663,6 +663,115 @@ namespace FuzzyMacroLauncher
 
         #endregion
 
+        #region Going back
+
+        static string PreviousPath(Instance instance)
+        {
+            return Path.Combine(instance.Path, "previous");
+        }
+
+        // Copies the files the instance's version shipped, not the user's, into folder\macro, with its commit note.
+        static bool Snapshot(Instance instance, string folder)
+        {
+            DeleteFolder(folder);
+            var macro = instance.MacroPath;
+            var target = Path.Combine(folder, "macro");
+            var shippedPath = Path.Combine(instance.Path, "shipped.txt");
+            try
+            {
+                var shipped = File.Exists(shippedPath) ? File.ReadAllLines(shippedPath).Where(line => line.Length > 0).ToList() : new List<string>();
+                foreach (var relative in shipped.Count > 0 ? shipped : ListFiles(macro))
+                {
+                    if (IsUserData(relative) || relative.Contains("..")) continue;
+                    // Hidden folders like .git, and Python's caches, aren't part of the version.
+                    if (relative.StartsWith(".") || relative.Contains("/.") || relative.Contains("__pycache__")) continue;
+                    var source = Path.Combine(macro, relative.Replace('/', '\\'));
+                    if (!File.Exists(source)) continue;
+                    var copy = Path.Combine(target, relative.Replace('/', '\\'));
+                    Directory.CreateDirectory(Path.GetDirectoryName(copy));
+                    File.Copy(source, copy, true);
+                }
+                if (!IsMacro(target))
+                {
+                    DeleteFolder(folder);
+                    return false;
+                }
+                if (File.Exists(instance.CommitNotePath)) File.Copy(instance.CommitNotePath, Path.Combine(folder, "commit.txt"), true);
+                return true;
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                DeleteFolder(folder);
+                return false;
+            }
+        }
+
+        // Before another version goes in, the current one is kept. If it can't be, the install goes ahead anyway.
+        void KeepPreviousOf(Instance instance)
+        {
+            var previous = PreviousPath(instance);
+            var fresh = previous + ".new";
+            if (!Snapshot(instance, fresh)) return;
+            try
+            {
+                DeleteFolder(previous);
+                Directory.Move(fresh, previous);
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                DeleteFolder(fresh);
+            }
+        }
+
+        // The version kept, like 1.4.0, or null when there's none to go back to.
+        public string PreviousVersionOf(Instance instance)
+        {
+            var previous = PreviousPath(instance);
+            string version, note = "";
+            try
+            {
+                version = File.ReadAllText(Path.Combine(previous, "macro", "src", "webapp", "version.txt")).Trim();
+                if (File.Exists(Path.Combine(previous, "commit.txt"))) note = File.ReadAllText(Path.Combine(previous, "commit.txt")).Trim();
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            if (version.Length == 0) return null;
+            var parts = note.Split(' ');
+            var commit = parts.Length == 2 && parts[0] == version && parts[1].Length >= 7 ? parts[1] : null;
+            // Nothing to go back to when it's the same as what's installed.
+            if (version == (instance.Version ?? "") && commit == instance.Commit) return null;
+            return commit != null ? version + ", commit " + commit.Substring(0, 7) : version;
+        }
+
+        // Puts the kept version back, keeping the current one in its place. The user's profiles and patterns stay.
+        public void GoBack(Instance instance, Progress progress)
+        {
+            var previous = PreviousPath(instance);
+            var current = previous + ".new";
+            progress(-1, "Keeping the current version");
+            if (!Snapshot(instance, current))
+            {
+                throw new LauncherException("The launcher couldn't keep a copy of the current version, so nothing changed. Check there's free disk space.");
+            }
+            progress(-1, "Installing files");
+            try
+            {
+                CopyRelease(Path.Combine(previous, "macro"), instance);
+            }
+            catch
+            {
+                DeleteFolder(current);
+                throw;
+            }
+            File.Delete(instance.CommitNotePath);
+            if (File.Exists(Path.Combine(previous, "commit.txt"))) File.Copy(Path.Combine(previous, "commit.txt"), instance.CommitNotePath);
+            // The version it was on becomes the one to go back to.
+            DeleteFolder(previous);
+            Directory.Move(current, previous);
+        }
+
+        #endregion
+
         #region Backups
 
         // A zip of the instance's whole Fuzzy Macro folder, profiles and patterns included. Files the macro has open
@@ -1129,14 +1238,18 @@ namespace FuzzyMacroLauncher
         // doesn't are removed; the user's profiles and patterns are kept.
         public void InstallRelease(string tag, Instance instance, Progress progress)
         {
-            InstallArchive(MacroRepo + "/archive/refs/tags/" + tag + ".zip", tag, "Downloading Fuzzy Macro " + tag, instance, progress);
+            // Repair puts the same version back, which isn't a version to go back to.
+            var version = instance.Version;
+            bool keep = version != null && (tag != version || instance.Commit != null);
+            InstallArchive(MacroRepo + "/archive/refs/tags/" + tag + ".zip", tag, "Downloading Fuzzy Macro " + tag, instance, keep, progress);
             File.Delete(instance.CommitNotePath);
         }
 
         // Installs the way InstallRelease does, from a commit. The instance remembers it for Repair.
         public void InstallCommit(string sha, Instance instance, Progress progress)
         {
-            InstallArchive(MacroRepo + "/archive/" + sha + ".zip", sha, "Downloading Fuzzy Macro commit " + sha.Substring(0, 7), instance, progress);
+            bool keep = instance.Version != null && instance.Commit != sha;
+            InstallArchive(MacroRepo + "/archive/" + sha + ".zip", sha, "Downloading Fuzzy Macro commit " + sha.Substring(0, 7), instance, keep, progress);
             File.WriteAllText(instance.CommitNotePath, (instance.Version ?? "") + " " + sha);
         }
 
@@ -1179,7 +1292,7 @@ namespace FuzzyMacroLauncher
             return commits;
         }
 
-        void InstallArchive(string url, string name, string message, Instance instance, Progress progress)
+        void InstallArchive(string url, string name, string message, Instance instance, bool keepPrevious, Progress progress)
         {
             var zip = Path.Combine(Downloads, name + ".zip");
             Download(url, zip, message, progress);
@@ -1190,6 +1303,7 @@ namespace FuzzyMacroLauncher
                 ZipFile.ExtractToDirectory(zip, unpacked);
                 var top = Directory.GetFileSystemEntries(unpacked);
                 if (top.Length != 1 || !Directory.Exists(top[0])) throw new LauncherException("The download didn't contain Fuzzy Macro.");
+                if (keepPrevious) KeepPreviousOf(instance);
                 CopyRelease(top[0], instance);
             }
             catch (InvalidDataException)

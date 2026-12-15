@@ -1511,7 +1511,7 @@ static BOOL FMIsCommitHash(NSString *text) {
         action == @selector(backUp:)) return ready;
     // The rest change the instance, so they wait for its macro to close.
     if (action == @selector(duplicate:) || action == @selector(changeVersion:) || action == @selector(updateFromCommit:) ||
-        action == @selector(repair:) || action == @selector(rename:) || action == @selector(delete:)) return ready && ![self selectedRuns];
+        action == @selector(goBack:) || action == @selector(repair:) || action == @selector(rename:) || action == @selector(delete:)) return ready && ![self selectedRuns];
     return YES;
 }
 
@@ -1537,6 +1537,8 @@ static BOOL FMIsCommitHash(NSString *text) {
     [menu addItem:[NSMenuItem separatorItem]];
     add(@"Change Version…", @selector(changeVersion:));
     add(@"Update from a Commit…", @selector(updateFromCommit:));
+    NSString *previous = [_launcher previousVersionOf:instance];
+    if (previous) add([NSString stringWithFormat:@"Go Back to %@…", previous], @selector(goBack:));
     add(@"Repair…", @selector(repair:));
     add(@"Duplicate", @selector(duplicate:));
     add(@"Back Up…", @selector(backUp:));
@@ -1614,7 +1616,27 @@ static BOOL FMIsCommitHash(NSString *text) {
     });
 }
 
-#pragma mark - Backups
+#pragma mark - Going back and backups
+
+- (void)goBack:(id)sender {
+    FMInstance *instance = [self selected];
+    NSString *previous = [_launcher previousVersionOf:instance];
+    if (!previous) return;
+    NSAlert *alert = FMAlert();
+    alert.messageText = [NSString stringWithFormat:@"Go back to %@?", previous];
+    alert.informativeText = [NSString stringWithFormat:@"“%@” is on %@ now. Your profiles and patterns are kept, and you can come back the same way.",
+                             instance.name, instance.version];
+    [alert addButtonWithTitle:@"Go Back"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSAlertFirstButtonReturn) return;
+        [self work:^BOOL(FMProgress progress, NSError **error) {
+            return [self->_launcher goBack:instance progress:progress error:error];
+        } done:^(BOOL ok) {
+            if (ok) [self setStatus:[NSString stringWithFormat:@"Went back to %@.", previous]];
+        }];
+    }];
+}
 
 - (void)backUp:(id)sender {
     FMInstance *instance = [self selected];
