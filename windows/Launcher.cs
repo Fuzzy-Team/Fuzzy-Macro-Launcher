@@ -79,6 +79,8 @@ namespace FuzzyMacroLauncher
         public string ExternalPath;
         // Whether the instance takes betas: the version picker lists them and updates offer them.
         public bool Beta;
+        // A daily run: start and stop times like 23:00, or null when the instance has no schedule.
+        public string ScheduleStart, ScheduleStop;
         public string MacroPath { get { return ExternalPath ?? System.IO.Path.Combine(Path, "macro"); } }
         // What the macro prints while the launcher runs it.
         public string LogPath { get { return System.IO.Path.Combine(Path, "latest.log"); } }
@@ -201,6 +203,13 @@ namespace FuzzyMacroLauncher
             if (info != null && info.TryGetValue("macro", out macro) && macro is string) instance.ExternalPath = (string)macro;
             object beta;
             instance.Beta = info != null && info.TryGetValue("beta", out beta) && beta is bool && (bool)beta;
+            object schedule, start, stop;
+            var times = info != null && info.TryGetValue("schedule", out schedule) ? schedule as Dictionary<string, object> : null;
+            if (times != null && times.TryGetValue("start", out start) && start is string && times.TryGetValue("stop", out stop) && stop is string)
+            {
+                instance.ScheduleStart = (string)start;
+                instance.ScheduleStop = (string)stop;
+            }
             return instance;
         }
 
@@ -329,11 +338,23 @@ namespace FuzzyMacroLauncher
             SaveInstance(instance);
         }
 
+        // Pass null for both to stop running the instance on a schedule.
+        public void SetSchedule(Instance instance, string start, string stop)
+        {
+            instance.ScheduleStart = start;
+            instance.ScheduleStop = stop;
+            SaveInstance(instance);
+        }
+
         void SaveInstance(Instance instance)
         {
             var info = new Dictionary<string, object> { { "name", instance.Name } };
             if (instance.ExternalPath != null) info["macro"] = instance.ExternalPath;
             if (instance.Beta) info["beta"] = true;
+            if (instance.ScheduleStart != null && instance.ScheduleStop != null)
+            {
+                info["schedule"] = new Dictionary<string, object> { { "start", instance.ScheduleStart }, { "stop", instance.ScheduleStop } };
+            }
             File.WriteAllText(Path.Combine(instance.Path, "instance.json"), Json.Serialize(info));
         }
 
@@ -391,6 +412,41 @@ namespace FuzzyMacroLauncher
                 SaveSettings(settings);
             }
         }
+
+        #region Open when Windows starts
+
+        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
+        static string ExePath
+        {
+            get { return System.Reflection.Assembly.GetExecutingAssembly().Location; }
+        }
+
+        // Whether the launcher opens when Windows starts. The entry names where the exe is, so it's written again
+        // each time the launcher opens in case the exe moved.
+        public bool OpensAtLogin
+        {
+            get
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(RunKey)) return key != null && key.GetValue("Fuzzy Macro Launcher") != null;
+            }
+            set
+            {
+                try
+                {
+                    using (var key = Registry.CurrentUser.CreateSubKey(RunKey))
+                    {
+                        if (value) key.SetValue("Fuzzy Macro Launcher", "\"" + ExePath + "\"");
+                        else key.DeleteValue("Fuzzy Macro Launcher", false);
+                    }
+                }
+                catch (UnauthorizedAccessException) { }
+                catch (System.Security.SecurityException) { }
+                catch (IOException) { }
+            }
+        }
+
+        #endregion
 
         #endregion
 

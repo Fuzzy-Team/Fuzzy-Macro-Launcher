@@ -6,14 +6,16 @@ using System.Windows.Forms;
 
 namespace FuzzyMacroLauncher
 {
-    // The launcher's own settings: its version and updates, restarts, notifications, and the folders it keeps.
-    // It covers the instance's side of the window while Settings is chosen in the sidebar.
+    // The launcher's own settings: its version and updates, opening when Windows
+    // starts, restarts, notifications, and the folders it keeps. It covers the instance's side of the window while
+    // Settings is chosen in the sidebar.
     class SettingsPage : Panel
     {
         const int RowHeight = 62;
 
         readonly Label environmentDetail;
         readonly FlatButton checkButton, environmentButton;
+        readonly CheckBox loginBox = new CheckBox { AutoSize = true };
         readonly CheckBox restartBox = new CheckBox { AutoSize = true }, notificationsBox = new CheckBox { AutoSize = true };
         readonly Launcher launcher;
 
@@ -38,6 +40,7 @@ namespace FuzzyMacroLauncher
             environmentDetail = new Label();
 
             // Click, not CheckedChanged, so showing the saved state doesn't save it again.
+            loginBox.Click += (s, e) => launcher.OpensAtLogin = loginBox.Checked;
             restartBox.Click += (s, e) => launcher.SetBoolSetting("restartOnCrash", restartBox.Checked);
             notificationsBox.Click += (s, e) => launcher.SetBoolSetting("notifications", notificationsBox.Checked);
 
@@ -45,6 +48,7 @@ namespace FuzzyMacroLauncher
             var rows = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(0, 8, 0, 8) };
             rows.Controls.Add(Frame(
                 Row("Version " + Launcher.LauncherVersion, new Label { Text = "Checks for a newer launcher when it opens." }, checkButton),
+                Row("Open when Windows starts", new Label { Text = "Opens the launcher when Windows starts, so schedules still run after a restart." }, loginBox),
                 Row("Restart the macro if it crashes", new Label { Text = "Starts it again 10 seconds after it stops with an error, up to 3 times an hour." }, restartBox),
                 Row("Notifications", new Label { Text = "Tells you when the macro stops with an error and when updates are out." }, notificationsBox),
                 Row("Launcher folder", new Label { Text = launcher.Root }, rootButton),
@@ -92,6 +96,7 @@ namespace FuzzyMacroLauncher
         // Reads the launcher's settings again.
         public void Reload()
         {
+            loginBox.Checked = launcher.OpensAtLogin;
             restartBox.Checked = launcher.BoolSetting("restartOnCrash", true);
             notificationsBox.Checked = launcher.BoolSetting("notifications", true);
             bool exists = Directory.Exists(Launcher.EnvironmentPath);

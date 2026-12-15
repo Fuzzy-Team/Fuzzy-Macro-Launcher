@@ -44,6 +44,26 @@ static NSString *FMUsageText(NSDictionary *usage) {
     return [NSString stringWithFormat:@"CPU %.0f%% · Memory %.0f MB", [usage[@"cpu"] doubleValue], [usage[@"memory"] doubleValue] / 1048576];
 }
 
+// A schedule's time, like 23:00, the way this Mac shows times.
+static NSString *FMClock(NSString *time) {
+    NSArray *parts = [time componentsSeparatedByString:@":"];
+    if (parts.count != 2) return time;
+    NSDateComponents *components = [NSDateComponents new];
+    components.hour = [parts[0] integerValue];
+    components.minute = [parts[1] integerValue];
+    NSDate *date = [[NSCalendar currentCalendar] dateFromComponents:components];
+    NSDateFormatter *formatter = [NSDateFormatter new];
+    formatter.dateStyle = NSDateFormatterNoStyle;
+    formatter.timeStyle = NSDateFormatterShortStyle;
+    return date ? [formatter stringFromDate:date] : time;
+}
+
+// Whether minute is inside a run from start to stop, which may go past midnight. All are like 23:00.
+static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
+    if ([start compare:stop] == NSOrderedAscending) return [minute compare:start] != NSOrderedAscending && [minute compare:stop] == NSOrderedAscending;
+    return [minute compare:start] != NSOrderedAscending || [minute compare:stop] == NSOrderedAscending;
+}
+
 // An instance in the sidebar: the selected one gets a soft honey tint and honey text, unless Profiles or Settings
 // is showing, which then has the tint instead.
 @interface FMRowView : NSTableRowView
@@ -141,13 +161,16 @@ static NSString *FMUsageText(NSDictionary *usage) {
     // goes ahead only while _restartToken is unchanged; launching or closing anything changes it.
     NSMutableArray<NSDate *> *_crashes;
     NSUInteger _restartToken;
+    // Scheduled runs: the minute last checked, like 23:00, and the instance whose start is due this minute.
+    NSString *_scheduleMinute;
+    NSString *_scheduleDue;
     // The running macro's CPU and memory, measured every 2 seconds, and its recent history for Export Debug.
     NSDictionary *_usage;
     NSMutableArray<NSString *> *_usageRows;
     NSString *_usageFolder;
     NSDate *_usageCheckedAt;
     BOOL _measuring;
-    // When updates were last looked for. The launcher can stay open for days, so it looks again now and then.
+    // When updates were last looked for. The launcher stays open for schedules, so it looks again now and then.
     NSDate *_updatesCheckedAt;
 }
 
@@ -176,6 +199,8 @@ static NSString *FMUsageText(NSDictionary *usage) {
         _updatesCheckedAt = [NSDate date];
         _crashes = [NSMutableArray array];
         _usageRows = [NSMutableArray array];
+        // The login item names where the app is, which changes if the app moves.
+        if (_launcher.opensAtLogin) _launcher.opensAtLogin = YES;
         // Follows the log as the macro writes it, and notices when the macro's window opens.
         [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     }
@@ -578,6 +603,9 @@ static BOOL FMTakesBetas(FMInstance *instance) {
         NSString *otherState = [[self runWord] lowercaseString];
         if ([otherState isEqualToString:@"opened"]) otherState = @"open";
         if (!detail.length && other) detail = [NSString stringWithFormat:@"“%@” is %@.", other.name, otherState];
+        if (!detail.length && instance.scheduleStart) {
+            detail = [NSString stringWithFormat:@"Runs every day from %@ to %@.", FMClock(instance.scheduleStart), FMClock(instance.scheduleStop)];
+        }
     }
     _detail.stringValue = detail ?: @"";
     _detail.hidden = !detail.length;
@@ -967,7 +995,7 @@ static BOOL FMIsCommitHash(NSString *text) {
 }
 
 // autostart has the macro start once it's open, instead of waiting for Start. Unattended launches come from a
-// restart, with nobody there to answer the Chrome warning, so they skip it.
+// schedule, a restart or a link, with nobody there to answer the Chrome warning, so they skip it.
 - (void)launch:(FMInstance *)instance autostart:(BOOL)autostart unattended:(BOOL)unattended {
     _restartToken++;
     __block NSString *python = nil, *addon = nil;
@@ -1556,7 +1584,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     if (action == @selector(newInstance:) || action == @selector(addExisting:)) return _launcher.platform && _setup.hidden && !_busy;
     BOOL ready = _launcher.platform && [self selected] && _setup.hidden && !_busy;
     if (action == @selector(restoreBackup:)) return _launcher.platform && _setup.hidden && !_busy;
-    if (action == @selector(openFolder:) || action == @selector(healthCheck:) ||
+    if (action == @selector(openFolder:) || action == @selector(healthCheck:) || action == @selector(schedule:) ||
         action == @selector(backUp:)) return ready;
     // The rest change the instance, so they wait for its macro to close.
     if (action == @selector(duplicate:) || action == @selector(changeVersion:) || action == @selector(updateFromCommit:) ||
@@ -1583,6 +1611,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     };
     add(@"Open Folder", @selector(openFolder:));
     add(@"Health Check…", @selector(healthCheck:));
+    add(@"Schedule…", @selector(schedule:));
     [menu addItem:[NSMenuItem separatorItem]];
     add(@"Change Version…", @selector(changeVersion:));
     add(@"Update from a Commit…", @selector(updateFromCommit:));
@@ -1711,6 +1740,91 @@ static BOOL FMIsCommitHash(NSString *text) {
     });
 }
 
+// Starts and closes instances at their scheduled times. Opening the launcher during a scheduled run starts it.
+- (void)runSchedules {
+    NSDateComponents *now = [[NSCalendar currentCalendar] components:NSCalendarUnitHour | NSCalendarUnitMinute fromDate:[NSDate date]];
+    NSString *minute = [NSString stringWithFormat:@"%02ld:%02ld", (long)now.hour, (long)now.minute];
+    if (![minute isEqualToString:_scheduleMinute]) {
+        BOOL first = !_scheduleMinute;
+        _scheduleMinute = minute;
+        _scheduleDue = nil;
+        for (FMInstance *instance in _instances) {
+            if (!instance.scheduleStart) continue;
+            BOOL runs = _task && [_runningFolder isEqualToString:instance.folder];
+            if (runs && [instance.scheduleStop isEqualToString:minute]) [self stop];
+            if ([instance.scheduleStart isEqualToString:minute] || (first && FMInSchedule(minute, instance.scheduleStart, instance.scheduleStop))) {
+                _scheduleDue = instance.folder;
+            }
+        }
+    }
+    // A busy launcher gets until the end of the minute.
+    FMInstance *instance = _scheduleDue ? [self instanceInFolder:_scheduleDue] : nil;
+    if (!instance || _busy) return;
+    _scheduleDue = nil;
+    if (_task && [_runningFolder isEqualToString:instance.folder]) return;
+    NSString *problem = [self launchFromOutside:instance autostart:YES];
+    if (problem) [self notify:[NSString stringWithFormat:@"“%@” didn't start on schedule", instance.name] body:problem];
+}
+
+// Launches an instance for a schedule or a link, without asking anything. Returns why it couldn't, or nil.
+- (NSString *)launchFromOutside:(FMInstance *)instance autostart:(BOOL)autostart {
+    if (!_launcher.platform) return _launcher.unsupportedReason;
+    if (_busy) return @"The launcher was busy. Try again when it's done.";
+    if (_task) return [NSString stringWithFormat:@"“%@” is running, and only one Fuzzy Macro can run at a time.",
+                       [self instanceInFolder:_runningFolder].name ?: @"Fuzzy Macro"];
+    if (!_setup.ready) return @"Fuzzy Macro needs permissions first. Open Setup in the launcher.";
+    [self showInstances];
+    [self reloadSelecting:instance.folder];
+    [self launch:instance autostart:autostart unattended:YES];
+    return nil;
+}
+
+- (void)schedule:(id)sender {
+    FMInstance *instance = [self selected];
+    NSAlert *alert = FMAlert();
+    alert.messageText = [NSString stringWithFormat:@"Schedule “%@”", instance.name];
+    alert.informativeText = @"Fuzzy Macro starts at the first time and closes at the second, every day. The launcher has to be open, "
+                             "so turn on Open at login in Settings to keep the schedule after a restart.";
+    [alert addButtonWithTitle:@"Save"];
+    [alert addButtonWithTitle:@"Cancel"];
+    NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 92)];
+    NSButton *on = [NSButton checkboxWithTitle:@"Run every day" target:nil action:nil];
+    on.frame = NSMakeRect(0, 70, 300, 20);
+    on.state = instance.scheduleStart ? NSControlStateValueOn : NSControlStateValueOff;
+    [box addSubview:on];
+    NSDatePicker *(^picker)(NSString *, NSString *, CGFloat) = ^NSDatePicker *(NSString *label, NSString *time, CGFloat y) {
+        NSTextField *name = [NSTextField labelWithString:label];
+        name.frame = NSMakeRect(0, y + 3, 70, 18);
+        [box addSubview:name];
+        NSDatePicker *field = [[NSDatePicker alloc] initWithFrame:NSMakeRect(76, y, 110, 26)];
+        field.datePickerStyle = NSDatePickerStyleTextFieldAndStepper;
+        field.datePickerElements = NSDatePickerElementFlagHourMinute;
+        NSArray *parts = [time componentsSeparatedByString:@":"];
+        NSDateComponents *components = [NSDateComponents new];
+        components.hour = parts.count == 2 ? [parts[0] integerValue] : 0;
+        components.minute = parts.count == 2 ? [parts[1] integerValue] : 0;
+        field.dateValue = [[NSCalendar currentCalendar] dateFromComponents:components];
+        [box addSubview:field];
+        return field;
+    };
+    NSDatePicker *start = picker(@"Start at", instance.scheduleStart ?: @"23:00", 36);
+    NSDatePicker *stop = picker(@"Close at", instance.scheduleStop ?: @"07:00", 2);
+    alert.accessoryView = box;
+    if ([alert runModal] != NSAlertFirstButtonReturn) return;
+    NSString *(^time)(NSDatePicker *) = ^NSString *(NSDatePicker *field) {
+        NSDateComponents *c = [[NSCalendar currentCalendar] components:NSCalendarUnitHour | NSCalendarUnitMinute fromDate:field.dateValue];
+        return [NSString stringWithFormat:@"%02ld:%02ld", (long)c.hour, (long)c.minute];
+    };
+    BOOL scheduled = on.state == NSControlStateValueOn;
+    if (scheduled && [time(start) isEqualToString:time(stop)]) {
+        return [self alert:@"Pick two different times" info:@"The schedule needs a time to start and a different time to close."];
+    }
+    instance.scheduleStart = scheduled ? time(start) : nil;
+    instance.scheduleStop = scheduled ? time(stop) : nil;
+    [instance save];
+    [self reloadSelecting:instance.folder];
+}
+
 #pragma mark - Going back and backups
 
 - (void)goBack:(id)sender {
@@ -1784,6 +1898,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     [self probeWindow];
     [self readMacroState];
     [self measureUsage];
+    [self runSchedules];
     if (-[_updatesCheckedAt timeIntervalSinceNow] > 6 * 3600) {
         _updatesCheckedAt = [NSDate date];
         [self checkForUpdates];

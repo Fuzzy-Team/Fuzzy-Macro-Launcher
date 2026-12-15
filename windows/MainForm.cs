@@ -81,6 +81,8 @@ namespace FuzzyMacroLauncher
         // goes ahead only while restartToken is unchanged; launching or closing anything changes it.
         readonly List<DateTime> crashes = new List<DateTime>();
         int restartToken;
+        // Scheduled runs: the minute last checked, like 23:00, and the instance whose start is due this minute.
+        string scheduleMinute, scheduleDue;
         // The running macro's CPU and memory, measured every 2 seconds, and its recent history for Export Debug.
         UsageMeter meter;
         string usageText;
@@ -88,7 +90,7 @@ namespace FuzzyMacroLauncher
         string usageFolder;
         DateTime usageCheckedAt;
         bool measuring;
-        // When updates were last looked for. The launcher can stay open for days, so it looks again now and then.
+        // When updates were last looked for. The launcher stays open for schedules, so it looks again now and then.
         DateTime updatesCheckedAt = DateTime.UtcNow;
         // The notification area icon, which shows notifications as balloons. It's only there for a moment, until
         // trayHider hides it.
@@ -190,6 +192,7 @@ namespace FuzzyMacroLauncher
 
             AddMenuItem("Open Folder", () => Process.Start("explorer.exe", "\"" + Selected.MacroPath + "\""), false);
             AddMenuItem("Health Check…", HealthCheck, false);
+            AddMenuItem("Schedule…", ScheduleInstance, false);
             instanceMenu.Items.Add(new ToolStripSeparator());
             AddMenuItem("Change Version…", () => ChangeVersion(false), true);
             AddMenuItem("Update from a Commit…", () => ChangeVersion(true), true);
@@ -334,6 +337,7 @@ namespace FuzzyMacroLauncher
                 ProbeWindow();
                 ReadMacroState();
                 MeasureUsage();
+                RunSchedules();
                 if ((DateTime.UtcNow - updatesCheckedAt).TotalHours > 6)
                 {
                     updatesCheckedAt = DateTime.UtcNow;
@@ -351,6 +355,8 @@ namespace FuzzyMacroLauncher
             base.OnShown(e);
             LayoutSubtitle();
             LayoutState();
+            // The entry names where the exe is, which changes if it moves.
+            if (launcher.OpensAtLogin) launcher.OpensAtLogin = true;
             FindExisting();
             CheckForUpdates();
             CheckLauncher();
@@ -598,6 +604,10 @@ namespace FuzzyMacroLauncher
                     var otherState = RunWord().ToLowerInvariant();
                     if (otherState == "opened") otherState = "open";
                     if (string.IsNullOrEmpty(text) && other != null) text = "“" + other.Name + "” is " + otherState + ".";
+                    if (string.IsNullOrEmpty(text) && ready && instance.ScheduleStart != null)
+                    {
+                        text = "Runs every day from " + Clock(instance.ScheduleStart) + " to " + Clock(instance.ScheduleStop) + ".";
+                    }
                 }
                 detail.Text = text ?? "";
                 detail.Visible = !string.IsNullOrEmpty(text);
@@ -1034,7 +1044,7 @@ namespace FuzzyMacroLauncher
         }
 
         // autostart has the macro start once it's open, instead of waiting for Start. Unattended launches come from a
-        // restart, with nobody to ask, so a problem is a notification.
+        // schedule, a restart or a link, with nobody to ask, so a problem is a notification.
         void Launch(Instance instance, bool autostart, bool unattended)
         {
             restartToken++;
@@ -1703,6 +1713,20 @@ namespace FuzzyMacroLauncher
 
         #region Running without the window
 
+        // A schedule's time, like 23:00, the way this PC shows times.
+        static string Clock(string time)
+        {
+            DateTime value;
+            return DateTime.TryParseExact(time, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out value) ? value.ToString("t") : time;
+        }
+
+        // Whether minute is inside a run from start to stop, which may go past midnight. All are like 23:00.
+        static bool InSchedule(string minute, string start, string stop)
+        {
+            if (string.CompareOrdinal(start, stop) < 0) return string.CompareOrdinal(minute, start) >= 0 && string.CompareOrdinal(minute, stop) < 0;
+            return string.CompareOrdinal(minute, start) >= 0 || string.CompareOrdinal(minute, stop) < 0;
+        }
+
         static string Clip(string text, int length)
         {
             return text.Length > length ? text.Substring(0, length - 1) + "…" : text;
@@ -1806,6 +1830,131 @@ namespace FuzzyMacroLauncher
             });
             thread.IsBackground = true;
             thread.Start();
+        }
+
+        // Starts and closes instances at their scheduled times. Opening the launcher during a scheduled run starts it.
+        void RunSchedules()
+        {
+            var minute = DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture);
+            if (minute != scheduleMinute)
+            {
+                bool first = scheduleMinute == null;
+                scheduleMinute = minute;
+                scheduleDue = null;
+                foreach (var instance in instances)
+                {
+                    if (instance.ScheduleStart == null) continue;
+                    bool runs = running != null && runningFolder == instance.Folder;
+                    if (runs && instance.ScheduleStop == minute) StopMacro(null);
+                    if (instance.ScheduleStart == minute || (first && InSchedule(minute, instance.ScheduleStart, instance.ScheduleStop))) scheduleDue = instance.Folder;
+                }
+            }
+            // A busy launcher gets until the end of the minute.
+            var due = scheduleDue != null ? InstanceIn(scheduleDue) : null;
+            if (due == null || busy) return;
+            scheduleDue = null;
+            if (running != null && runningFolder == due.Folder) return;
+            var problem = LaunchFromOutside(due, true);
+            if (problem != null) Notify("“" + due.Name + "” didn't start on schedule", problem);
+        }
+
+        // Launches an instance for a schedule or a link, without asking anything. Returns why it couldn't, or null.
+        string LaunchFromOutside(Instance instance, bool autostart)
+        {
+            if (busy) return "The launcher was busy. Try again when it's done.";
+            if (running != null)
+            {
+                var other = InstanceIn(runningFolder);
+                return "“" + (other != null ? other.Name : "Fuzzy Macro") + "” is running, and only one Fuzzy Macro can run at a time.";
+            }
+            ShowInstances();
+            Reload(instance.Folder);
+            Launch(instance, autostart, true);
+            return null;
+        }
+
+        void ScheduleInstance()
+        {
+            var instance = Selected;
+            bool scheduled;
+            string start, stop;
+            using (var dialog = new Form
+            {
+                Text = "Schedule “" + instance.Name + "”",
+                Font = Font,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false,
+                MinimizeBox = false,
+                ShowInTaskbar = false,
+                StartPosition = FormStartPosition.CenterParent,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(12),
+            })
+            {
+                var layout = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
+                layout.Controls.Add(new Label
+                {
+                    Text = "Fuzzy Macro starts at the first time and closes at the second, every day. The launcher has to be open, "
+                        + "so turn on Open when Windows starts in Settings to keep the schedule after a restart.",
+                    AutoSize = true,
+                    MaximumSize = new Size(360, 0),
+                    Margin = new Padding(0, 0, 0, 12),
+                });
+                var on = new CheckBox { Text = "Run every day", AutoSize = true, Checked = instance.ScheduleStart != null, Margin = new Padding(0, 0, 0, 8) };
+                layout.Controls.Add(on);
+                var startBox = TimePicker(instance.ScheduleStart ?? "23:00");
+                var stopBox = TimePicker(instance.ScheduleStop ?? "07:00");
+                var times = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, Margin = new Padding(0, 0, 0, 12) };
+                times.Controls.Add(new Label { Text = "Start at", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+                times.Controls.Add(startBox, 1, 0);
+                times.Controls.Add(new Label { Text = "Close at", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1);
+                times.Controls.Add(stopBox, 1, 1);
+                layout.Controls.Add(times);
+                var ok = new FlatButton("Save", ButtonKind.Primary) { DialogResult = DialogResult.OK, Size = new Size(110, 38) };
+                var cancel = new FlatButton("Cancel", ButtonKind.Quiet) { DialogResult = DialogResult.Cancel, Size = new Size(110, 38) };
+                var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Width = 360, Margin = new Padding(0) };
+                buttons.Controls.Add(cancel);
+                buttons.Controls.Add(ok);
+                layout.Controls.Add(buttons);
+                dialog.Controls.Add(layout);
+                dialog.AcceptButton = ok;
+                dialog.CancelButton = cancel;
+                Theme.Dress(dialog);
+                // The time boxes are drawn by Windows in its own colours.
+                foreach (var box in new[] { startBox, stopBox })
+                {
+                    box.ForeColor = SystemColors.WindowText;
+                    box.BackColor = SystemColors.Window;
+                }
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                scheduled = on.Checked;
+                start = startBox.Value.ToString("HH:mm", CultureInfo.InvariantCulture);
+                stop = stopBox.Value.ToString("HH:mm", CultureInfo.InvariantCulture);
+            }
+            if (scheduled && start == stop)
+            {
+                Dialogs.Choose(this, "Pick two different times", "The schedule needs a time to start and a different time to close.", "OK");
+                return;
+            }
+            launcher.SetSchedule(instance, scheduled ? start : null, scheduled ? stop : null);
+            Reload(instance.Folder);
+        }
+
+        // A time box that shows the time the way this PC does.
+        static DateTimePicker TimePicker(string time)
+        {
+            DateTime value;
+            if (!DateTime.TryParseExact(time, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out value)) value = DateTime.Today;
+            return new DateTimePicker
+            {
+                Format = DateTimePickerFormat.Custom,
+                CustomFormat = CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern,
+                ShowUpDown = true,
+                Value = value,
+                Width = 110,
+                Margin = new Padding(8, 0, 0, 6),
+            };
         }
 
         #endregion

@@ -14,6 +14,9 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 @property (copy) NSString *externalPath;
 // Whether the instance takes betas: the version picker lists them and updates offer them. Saved with -save.
 @property BOOL beta;
+// A daily run: start and stop times like 23:00, or nil when the instance has no schedule. Saved with -save.
+@property (copy) NSString *scheduleStart;
+@property (copy) NSString *scheduleStop;
 // Read from the macro's files each time, since the macro can update itself. nil when missing.
 - (NSString *)version;
 // The full id of the commit the files came from when they were installed from a commit, and nil
@@ -82,6 +85,9 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 // The CPU (percent of one core) and memory (bytes) of the process and its children, as @"cpu" and @"memory".
 // This runs ps, so call it off the main thread.
 - (NSDictionary *)usageOfProcess:(pid_t)pid;
+
+// Whether the launcher opens when the user logs in.
+@property BOOL opensAtLogin;
 
 // A copy of the instance's macro, profiles and settings as a new instance. This copies files, so call it off
 // the main thread.
