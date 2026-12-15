@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -76,6 +77,13 @@ namespace FuzzyMacroLauncher
         string stateFile;
         // What to do once the running macro has closed.
         Action afterClose;
+        // The running macro's CPU and memory, measured every 2 seconds, and its recent history for Export Debug.
+        UsageMeter meter;
+        string usageText;
+        readonly List<string> usageRows = new List<string>();
+        string usageFolder;
+        DateTime usageCheckedAt;
+        bool measuring;
         string logFolder;
         long logOffset;
 
@@ -300,6 +308,7 @@ namespace FuzzyMacroLauncher
                 PollLog();
                 ProbeWindow();
                 ReadMacroState();
+                MeasureUsage();
             };
 
             object selected;
@@ -536,6 +545,7 @@ namespace FuzzyMacroLauncher
                     state.Text = RunWord();
                     dot.Color = RunSettled() ? Theme.Live : Theme.Honey;
                     if (!opened && !closing) text = "Waiting for its window to open.";
+                    else if (string.IsNullOrEmpty(text) && usageText != null && !closing) text = usageText;
                 }
                 else
                 {
@@ -1045,6 +1055,10 @@ namespace FuzzyMacroLauncher
             opened = closing = false;
             macroState = -1;
             notice = null;
+            usageText = null;
+            meter = new UsageMeter();
+            if (usageFolder != instance.Folder) usageRows.Clear();
+            usageFolder = instance.Folder;
             Reload(instance.Folder);
             var waiter = new Thread(() =>
             {
@@ -1086,6 +1100,7 @@ namespace FuzzyMacroLauncher
         {
             if (process != running) return;
             bool wasClosing = closing;
+            var instance = InstanceIn(runningFolder);
             int code = 0;
             try { code = process.ExitCode; }
             catch (InvalidOperationException) { }
@@ -1094,7 +1109,9 @@ namespace FuzzyMacroLauncher
             runningFolder = null;
             opened = closing = false;
             macroState = -1;
-            notice = wasClosing || code == 0 ? null : "Stopped with an error. The log shows what happened.";
+            usageText = null;
+            bool clean = wasClosing || code == 0;
+            notice = clean ? null : "Stopped with an error. The log shows what happened.";
             Reload(Selected != null ? Selected.Folder : null);
             SyncProfiles();
             var then = afterClose;
@@ -1545,6 +1562,8 @@ namespace FuzzyMacroLauncher
         void ExportDebug()
         {
             var instance = Selected;
+            // The CPU and memory use of this instance's last run, when the launcher measured one.
+            var usage = usageFolder == instance.Folder && usageRows.Count > 0 ? "time,cpu_percent,memory_mb\n" + string.Concat(usageRows) : null;
             using (var dialog = new SaveFileDialog
             {
                 FileName = "fuzzy_debug_" + DateTimeOffset.UtcNow.ToUnixTimeSeconds() + ".zip",
@@ -1556,7 +1575,7 @@ namespace FuzzyMacroLauncher
                 Work(report =>
                 {
                     report(-1, "Exporting debug folder");
-                    launcher.ExportDebug(instance, path);
+                    launcher.ExportDebug(instance, path, usage);
                 }, ok =>
                 {
                     if (!ok) return;
@@ -1613,6 +1632,40 @@ namespace FuzzyMacroLauncher
             try { launcher.Recycle(instance); }
             catch (Exception e) { MessageBox.Show(this, e.Message, "Couldn't delete the instance", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
             Reload(null);
+        }
+
+        #endregion
+
+        #region Running without the window
+
+        // Measures the running macro every 2 seconds, keeping the last hour.
+        void MeasureUsage()
+        {
+            if (running == null || !opened || closing || measuring || (DateTime.UtcNow - usageCheckedAt).TotalSeconds < 2) return;
+            var process = running;
+            var counter = meter;
+            int id = process.Id;
+            measuring = true;
+            usageCheckedAt = DateTime.UtcNow;
+            var thread = new Thread(() =>
+            {
+                double cpu = 0, memory = 0;
+                bool ok = false;
+                try { ok = counter.Measure(id, out cpu, out memory); }
+                catch (Exception) { }
+                Post(() =>
+                {
+                    measuring = false;
+                    if (!ok || process != running) return;
+                    var megabytes = memory / 1048576;
+                    usageText = string.Format(CultureInfo.InvariantCulture, "CPU {0:0}% · Memory {1:0} MB", cpu, megabytes);
+                    usageRows.Add(string.Format(CultureInfo.InvariantCulture, "{0:yyyy-MM-dd HH:mm:ss},{1:0.0},{2:0}\n", DateTime.Now, cpu, megabytes));
+                    if (usageRows.Count > 1800) usageRows.RemoveAt(0);
+                    ShowState();
+                });
+            });
+            thread.IsBackground = true;
+            thread.Start();
         }
 
         #endregion

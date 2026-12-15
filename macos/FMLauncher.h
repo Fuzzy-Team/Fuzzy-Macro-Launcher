@@ -71,7 +71,12 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 - (BOOL)macroWindowOpen:(pid_t)pid;
 // Writes a zip for support to zipPath: the instance's current profile, its log and system info. It reads the
 // files directly, so it works when the macro can't start. This runs tools, so call it off the main thread.
-- (BOOL)exportDebugFor:(FMInstance *)instance to:(NSString *)zipPath error:(NSError **)error;
+// usage, when given, is a CSV of the macro's CPU and memory use while it ran, saved as usage.csv.
+- (BOOL)exportDebugFor:(FMInstance *)instance to:(NSString *)zipPath usage:(NSString *)usage error:(NSError **)error;
+
+// The CPU (percent of one core) and memory (bytes) of the process and its children, as @"cpu" and @"memory".
+// This runs ps, so call it off the main thread.
+- (NSDictionary *)usageOfProcess:(pid_t)pid;
 
 // A copy of the instance's macro, profiles and settings as a new instance. This copies files, so call it off
 // the main thread.

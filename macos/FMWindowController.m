@@ -38,6 +38,11 @@ static NSView *FMNotes(NSString *notes) {
     return scroll;
 }
 
+// The macro's CPU and memory, like "CPU 23% · Memory 640 MB". CPU is a share of one core, as Activity Monitor shows it.
+static NSString *FMUsageText(NSDictionary *usage) {
+    return [NSString stringWithFormat:@"CPU %.0f%% · Memory %.0f MB", [usage[@"cpu"] doubleValue], [usage[@"memory"] doubleValue] / 1048576];
+}
+
 // An instance in the sidebar: the selected one gets a soft honey tint and honey text, unless Profiles or Settings
 // is showing, which then has the tint instead.
 @interface FMRowView : NSTableRowView
@@ -131,6 +136,12 @@ static NSView *FMNotes(NSString *notes) {
     NSPopUpButton *_branchPopup, *_commitPopup;
     // Counts commit loads, so a slow one doesn't fill a picker that's moved on.
     NSUInteger _commitLoad;
+    // The running macro's CPU and memory, measured every 2 seconds, and its recent history for Export Debug.
+    NSDictionary *_usage;
+    NSMutableArray<NSString *> *_usageRows;
+    NSString *_usageFolder;
+    NSDate *_usageCheckedAt;
+    BOOL _measuring;
 }
 
 - (instancetype)init {
@@ -155,6 +166,7 @@ static NSView *FMNotes(NSString *notes) {
         if ([_launcher settings][@"setupDone"]) [self findExisting]; else [self showSetup:nil];
         [self checkForUpdates];
         [self checkLauncher:NO];
+        _usageRows = [NSMutableArray array];
         // Follows the log as the macro writes it, and notices when the macro's window opens.
         [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     }
@@ -548,6 +560,7 @@ static BOOL FMTakesBetas(FMInstance *instance) {
         _state.stringValue = [self runWord];
         _stateDot.layer.backgroundColor = ([self runSettled] ? FMLive : FMHoney).CGColor;
         if (!_opened && !_closing) detail = @"Waiting for its window to open.";
+        else if (!detail.length && _usage && !_closing) detail = FMUsageText(_usage);
     } else {
         _state.stringValue = @"Not running";
         _stateDot.layer.backgroundColor = FMIdle.CGColor;
@@ -1004,6 +1017,9 @@ static BOOL FMIsCommitHash(NSString *text) {
     _opened = NO;
     _notice = nil;
     _macroState = -1;
+    _usage = nil;
+    if (![_usageFolder isEqualToString:instance.folder]) [_usageRows removeAllObjects];
+    _usageFolder = instance.folder;
     [self reloadSelecting:instance.folder];
 }
 
@@ -1025,6 +1041,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     _runningFolder = nil;
     _opened = _closing = NO;
     _macroState = -1;
+    _usage = nil;
     BOOL clean = task.terminationStatus == 0 || task.terminationReason == NSTaskTerminationReasonUncaughtSignal;
     _notice = clean ? nil : @"Stopped with an error. The log shows what happened.";
     [self reloadSelecting:[self selected].folder];
@@ -1182,6 +1199,11 @@ static BOOL FMIsCommitHash(NSString *text) {
 // A zip for support with the profile, log and system info, which works even when the macro won't start.
 - (void)exportDebug:(id)sender {
     FMInstance *instance = [self selected];
+    // The CPU and memory use of this instance's last run, when the launcher measured one.
+    NSString *usage = nil;
+    if ([_usageFolder isEqualToString:instance.folder] && _usageRows.count) {
+        usage = [@"time,cpu_percent,memory_mb\n" stringByAppendingString:[_usageRows componentsJoinedByString:@""]];
+    }
     NSSavePanel *panel = [NSSavePanel savePanel];
     panel.nameFieldStringValue = [NSString stringWithFormat:@"fuzzy_debug_%d.zip", (int)[NSDate date].timeIntervalSince1970];
     [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
@@ -1189,7 +1211,7 @@ static BOOL FMIsCommitHash(NSString *text) {
         NSURL *url = panel.URL;
         [self work:^BOOL(FMProgress progress, NSError **error) {
             progress(-1, @"Exporting debug folder");
-            return [self->_launcher exportDebugFor:instance to:url.path error:error];
+            return [self->_launcher exportDebugFor:instance to:url.path usage:usage error:error];
         } done:^(BOOL ok) {
             if (!ok) return;
             [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[url]];
@@ -1563,12 +1585,38 @@ static BOOL FMIsCommitHash(NSString *text) {
     _statusItem.menu = menu;
 }
 
+#pragma mark - Running without the window
+
+// Measures the running macro every 2 seconds, keeping the last hour.
+- (void)measureUsage {
+    if (!_task || !_opened || _closing || _measuring || (_usageCheckedAt && -[_usageCheckedAt timeIntervalSinceNow] < 2)) return;
+    NSTask *task = _task;
+    _measuring = YES;
+    _usageCheckedAt = [NSDate date];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSDictionary *usage = [self->_launcher usageOfProcess:task.processIdentifier];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_measuring = NO;
+            if (!usage || task != self->_task) return;
+            self->_usage = usage;
+            NSDateFormatter *formatter = [NSDateFormatter new];
+            formatter.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+            formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+            [self->_usageRows addObject:[NSString stringWithFormat:@"%@,%.1f,%.0f\n", [formatter stringFromDate:[NSDate date]],
+                                         [usage[@"cpu"] doubleValue], [usage[@"memory"] doubleValue] / 1048576]];
+            if (self->_usageRows.count > 1800) [self->_usageRows removeObjectAtIndex:0];
+            [self showState];
+        });
+    });
+}
+
 #pragma mark - Log and window
 
 - (void)tick:(NSTimer *)timer {
     [self pollLog];
     [self probeWindow];
     [self readMacroState];
+    [self measureUsage];
     if (!_setup.hidden) [_setup refreshPermissions];
 }
 
