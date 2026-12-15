@@ -9,6 +9,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
+using Microsoft.Win32;
 
 namespace FuzzyMacroLauncher
 {
@@ -889,6 +890,15 @@ namespace FuzzyMacroLauncher
                     Detail = python.Length > 0 ? python : "fuzzy-macro-env in your user folder doesn't work. Repair Environment replaces it.",
                 });
             }
+
+            var versions = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Roblox", "Versions");
+            bool roblox = false;
+            using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Classes\roblox-player")) roblox = key != null;
+            if (!roblox && Directory.Exists(versions))
+            {
+                roblox = Directory.GetDirectories(versions).Any(folder => File.Exists(Path.Combine(folder, "RobloxPlayerBeta.exe")));
+            }
+            checks.Add(new Check { Name = "Roblox", Ok = roblox, Detail = roblox ? "Installed" : "Roblox isn't installed. Install it from roblox.com." });
 
             double gigabytes = new DriveInfo(Path.GetPathRoot(Root)).AvailableFreeSpace / 1e9;
             checks.Add(new Check
