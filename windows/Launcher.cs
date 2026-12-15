@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -584,7 +585,8 @@ namespace FuzzyMacroLauncher
         }
 
         // A zip for support with the profile, log and system info, which works even when the macro won't start.
-        public void ExportDebug(Instance instance, string zipPath)
+        // usage, when given, is a CSV of the macro's CPU and memory use while it ran, saved as usage.csv.
+        public void ExportDebug(Instance instance, string zipPath, string usage)
         {
             if (File.Exists(zipPath)) File.Delete(zipPath);
             using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
@@ -617,9 +619,12 @@ namespace FuzzyMacroLauncher
                 if (File.Exists(instance.LogPath)) AddText(zip, "latest.log", ReadLog(instance.LogPath, 0, out next));
 
                 var python = (Output(Path.Combine(EnvironmentPath, "Scripts", "python.exe"), "--version") ?? "").Trim().Replace("Python ", "");
-                AddText(zip, "system_info.txt", "platform=" + Environment.OSVersion.VersionString + "\nmachine=x86_64\npython_version="
+                var memory = new Microsoft.VisualBasic.Devices.ComputerInfo().TotalPhysicalMemory / 1e9;
+                AddText(zip, "system_info.txt", "platform=" + Environment.OSVersion.VersionString + "\nmachine=x86_64\ncpu_cores=" + Environment.ProcessorCount
+                    + "\nmemory_gb=" + memory.ToString("0.0", CultureInfo.InvariantCulture) + "\npython_version="
                     + (python.Length > 0 ? python : "missing") + "\nmacro_version=" + (instance.Version ?? "files missing") + "\nlauncher_version="
                     + System.Reflection.Assembly.GetExecutingAssembly().GetName().Version.ToString(3) + "\ninstance=" + instance.Name + "\n");
+                if (!string.IsNullOrEmpty(usage)) AddText(zip, "usage.csv", usage);
             }
         }
 

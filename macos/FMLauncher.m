@@ -515,6 +515,41 @@ static void FMSearch(NSString *root, int depth, NSMutableArray *found) {
     return [servers intersectsSet:clients];
 }
 
+- (NSDictionary *)usageOfProcess:(pid_t)pid {
+    NSString *table = FMOutput(@"/bin/ps", @[@"-A", @"-o", @"pid=,ppid=,%cpu=,rss="]);
+    if (!table) return nil;
+    NSMutableDictionary<NSNumber *, NSMutableArray *> *children = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSNumber *, NSArray *> *rows = [NSMutableDictionary dictionary];
+    for (NSString *line in [table componentsSeparatedByString:@"\n"]) {
+        NSArray *fields = [[line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]]
+                           componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        fields = [fields filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]];
+        if (fields.count != 4) continue;
+        NSNumber *process = @([fields[0] intValue]), *parent = @([fields[1] intValue]);
+        // Some languages write the CPU with a decimal comma.
+        double cpu = [[fields[2] stringByReplacingOccurrencesOfString:@"," withString:@"."] doubleValue];
+        rows[process] = @[@(cpu), @([fields[3] longLongValue])];
+        if (!children[parent]) children[parent] = [NSMutableArray array];
+        [children[parent] addObject:process];
+    }
+    if (!rows[@(pid)]) return nil;
+    // The macro runs parts of itself in child processes, so they count too.
+    double cpu = 0;
+    long long kilobytes = 0;
+    NSMutableArray *queue = [NSMutableArray arrayWithObject:@(pid)];
+    NSMutableSet *seen = [NSMutableSet set];
+    while (queue.count) {
+        NSNumber *process = queue.lastObject;
+        [queue removeLastObject];
+        if ([seen containsObject:process]) continue;
+        [seen addObject:process];
+        cpu += [rows[process][0] doubleValue];
+        kilobytes += [rows[process][1] longLongValue];
+        [queue addObjectsFromArray:children[process] ?: @[]];
+    }
+    return @{@"cpu": @(cpu), @"memory": @(kilobytes * 1024)};
+}
+
 #pragma mark Debug export
 
 // The name of the profile the macro uses now.
@@ -546,7 +581,7 @@ static NSString *FMScrubSettings(NSString *text) {
     return [lines componentsJoinedByString:@"\n"];
 }
 
-- (BOOL)exportDebugFor:(FMInstance *)instance to:(NSString *)zipPath error:(NSError **)error {
+- (BOOL)exportDebugFor:(FMInstance *)instance to:(NSString *)zipPath usage:(NSString *)usage error:(NSError **)error {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *folder = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID UUID].UUIDString];
     if (![fm createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:error]) return NO;
@@ -573,14 +608,16 @@ static NSString *FMScrubSettings(NSString *text) {
     NSString *python = [self.environmentPath stringByAppendingPathComponent:@"bin/python"];
     NSString *pythonVersion = [[FMOutput(python, @[@"--version"]) stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
                                stringByReplacingOccurrencesOfString:@"Python " withString:@""];
-    NSString *info = [NSString stringWithFormat:@"platform=macOS %@\nmachine=%@\nchip=%@\npython_version=%@\nmacro_version=%@\n"
-                      "launcher_version=%@\ninstance=%@\n",
+    NSString *info = [NSString stringWithFormat:@"platform=macOS %@\nmachine=%@\nchip=%@\ncpu_cores=%lu\nmemory_gb=%.1f\n"
+                      "python_version=%@\nmacro_version=%@\nlauncher_version=%@\ninstance=%@\n",
                       [NSProcessInfo processInfo].operatingSystemVersionString,
                       [self.platform containsString:@"arm64"] ? @"arm64" : @"x86_64",
                       [self.platform containsString:@"arm64"] ? @"Apple Silicon" : @"Intel",
+                      (unsigned long)[NSProcessInfo processInfo].activeProcessorCount, [NSProcessInfo processInfo].physicalMemory / 1e9,
                       pythonVersion.length ? pythonVersion : @"missing", instance.version ?: @"files missing",
                       [NSBundle mainBundle].infoDictionary[@"CFBundleShortVersionString"] ?: @"unknown", instance.name];
     [info writeToFile:[folder stringByAppendingPathComponent:@"system_info.txt"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
+    if (usage.length) [usage writeToFile:[folder stringByAppendingPathComponent:@"usage.csv"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
 
     [fm removeItemAtPath:zipPath error:nil];
     BOOL ok = FMRun(@"/usr/bin/ditto", @[@"-c", @"-k", folder, zipPath], error);

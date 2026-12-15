@@ -42,7 +42,7 @@ namespace FuzzyMacroLauncher
         static extern bool CloseHandle(IntPtr handle);
 
         // The process and everything it started, since cmd starts Python, which can start another Python.
-        static HashSet<int> Tree(int root)
+        internal static HashSet<int> Tree(int root)
         {
             var parents = new Dictionary<int, List<int>>();
             var snapshot = CreateToolhelp32Snapshot(SnapshotProcesses, 0);
@@ -123,6 +123,88 @@ namespace FuzzyMacroLauncher
             }
             servers.IntersectWith(clients);
             return servers.Count > 0;
+        }
+    }
+
+    // The CPU and memory of the macro and everything it started. The macro runs elevated, and the launcher
+    // doesn't, so processes are opened for limited information only, which Windows allows.
+    class UsageMeter
+    {
+        const uint QueryLimitedInformation = 0x1000;
+
+#pragma warning disable 0169, 0649
+        [StructLayout(LayoutKind.Sequential)]
+        struct MemoryCounters
+        {
+            public uint Size;
+            public uint PageFaults;
+            public UIntPtr PeakWorkingSet;
+            public UIntPtr WorkingSet;
+            public UIntPtr QuotaPeakPagedPool;
+            public UIntPtr QuotaPagedPool;
+            public UIntPtr QuotaPeakNonPagedPool;
+            public UIntPtr QuotaNonPagedPool;
+            public UIntPtr Pagefile;
+            public UIntPtr PeakPagefile;
+        }
+#pragma warning restore 0169, 0649
+
+        [DllImport("kernel32.dll")]
+        static extern IntPtr OpenProcess(uint access, bool inherit, int process);
+
+        [DllImport("kernel32.dll")]
+        static extern bool GetProcessTimes(IntPtr process, out long created, out long exited, out long kernel, out long user);
+
+        [DllImport("kernel32.dll", EntryPoint = "K32GetProcessMemoryInfo")]
+        static extern bool GetProcessMemoryInfo(IntPtr process, ref MemoryCounters counters, uint size);
+
+        [DllImport("kernel32.dll")]
+        static extern bool CloseHandle(IntPtr handle);
+
+        // The processor time each process had used at the last measurement, and when that was.
+        Dictionary<int, long> used = new Dictionary<int, long>();
+        long measuredAt;
+
+        // cpu is percent of one core since the last call, and memory is the working set in bytes. The first call only
+        // sets the starting point, so it returns false, and so does a macro that can't be read.
+        public bool Measure(int root, out double cpu, out double memory)
+        {
+            cpu = memory = 0;
+            var now = Stopwatch.GetTimestamp();
+            var seen = new Dictionary<int, long>();
+            double newTime = 0;
+            bool rootRead = false;
+            foreach (var pid in MacroWindow.Tree(root))
+            {
+                var handle = OpenProcess(QueryLimitedInformation, false, pid);
+                if (handle == IntPtr.Zero) continue;
+                try
+                {
+                    long created, exited, kernel, user;
+                    if (!GetProcessTimes(handle, out created, out exited, out kernel, out user)) continue;
+                    var total = kernel + user;
+                    seen[pid] = total;
+                    long before;
+                    // A process that wasn't there last time started since, so all its time is new.
+                    newTime += used.TryGetValue(pid, out before) ? Math.Max(0, total - before) : total;
+                    var counters = new MemoryCounters();
+                    counters.Size = (uint)Marshal.SizeOf(typeof(MemoryCounters));
+                    if (GetProcessMemoryInfo(handle, ref counters, counters.Size)) memory += (double)counters.WorkingSet.ToUInt64();
+                    if (pid == root) rootRead = true;
+                }
+                finally
+                {
+                    CloseHandle(handle);
+                }
+            }
+            bool started = measuredAt != 0;
+            double seconds = (now - measuredAt) / (double)Stopwatch.Frequency;
+            used = seen;
+            measuredAt = now;
+            if (!started || !rootRead || seconds <= 0) return false;
+            // Processor time counts in 100 nanosecond steps.
+            cpu = newTime / 1e7 / seconds * 100;
+            return true;
         }
     }
 }
