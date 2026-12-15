@@ -137,6 +137,10 @@ static NSString *FMUsageText(NSDictionary *usage) {
     NSPopUpButton *_branchPopup, *_commitPopup;
     // Counts commit loads, so a slow one doesn't fill a picker that's moved on.
     NSUInteger _commitLoad;
+    // When the macro last stopped with an error, for the limit on starting it again. A restart that's waiting
+    // goes ahead only while _restartToken is unchanged; launching or closing anything changes it.
+    NSMutableArray<NSDate *> *_crashes;
+    NSUInteger _restartToken;
     // The running macro's CPU and memory, measured every 2 seconds, and its recent history for Export Debug.
     NSDictionary *_usage;
     NSMutableArray<NSString *> *_usageRows;
@@ -170,6 +174,7 @@ static NSString *FMUsageText(NSDictionary *usage) {
         [self checkForUpdates];
         [self checkLauncher:NO];
         _updatesCheckedAt = [NSDate date];
+        _crashes = [NSMutableArray array];
         _usageRows = [NSMutableArray array];
         // Follows the log as the macro writes it, and notices when the macro's window opens.
         [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
@@ -941,9 +946,9 @@ static BOOL FMIsCommitHash(NSString *text) {
     if (!_setup.ready) return [self showSetup:nil];
     if (_task) {
         return [self closeRunningMacro:@"Close and Launch" reason:@"Only one Fuzzy Macro can run at a time."
-                                  then:^{ [self launch:instance]; }];
+                                  then:^{ [self launch:instance autostart:NO unattended:NO]; }];
     }
-    [self launch:instance];
+    [self launch:instance autostart:NO unattended:NO];
 }
 
 // Asks to close the macro that's running, then runs then once it has.
@@ -961,7 +966,10 @@ static BOOL FMIsCommitHash(NSString *text) {
     }];
 }
 
-- (void)launch:(FMInstance *)instance {
+// autostart has the macro start once it's open, instead of waiting for Start. Unattended launches come from a
+// restart, with nobody there to answer the Chrome warning, so they skip it.
+- (void)launch:(FMInstance *)instance autostart:(BOOL)autostart unattended:(BOOL)unattended {
+    _restartToken++;
     __block NSString *python = nil, *addon = nil;
     BOOL sync = [self syncingProfiles];
     [self work:^BOOL(FMProgress progress, NSError **error) {
@@ -971,8 +979,9 @@ static BOOL FMIsCommitHash(NSString *text) {
         addon = found;
         return python != nil;
     } done:^(BOOL ok) {
+        if (!ok && unattended) [self notify:[NSString stringWithFormat:@"“%@” didn't start", instance.name] body:@"The launcher shows what went wrong."];
         if (!ok) return;
-        if (!FMChromeBlocked()) return [self start:instance python:python addon:addon];
+        if (unattended || !FMChromeBlocked()) return [self start:instance python:python addon:addon autostart:autostart];
         NSAlert *alert = FMAlert();
         alert.messageText = @"Allow Google Chrome for the launcher";
         alert.informativeText = @"macOS is blocking this app from Google Chrome's files, so Fuzzy Macro can't open its window. "
@@ -983,13 +992,13 @@ static BOOL FMIsCommitHash(NSString *text) {
             if (response == NSAlertFirstButtonReturn) {
                 [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"]];
             } else {
-                [self start:instance python:python addon:addon];
+                [self start:instance python:python addon:addon autostart:NO];
             }
         }];
     }];
 }
 
-- (void)start:(FMInstance *)instance python:(NSString *)python addon:(NSString *)addon {
+- (void)start:(FMInstance *)instance python:(NSString *)python addon:(NSString *)addon autostart:(BOOL)autostart {
     [[NSFileManager defaultManager] createFileAtPath:instance.logPath contents:nil attributes:nil];
     // Appending keeps the macro's next lines at the start of the log after Clear empties it.
     int logFile = open(instance.logPath.fileSystemRepresentation, O_WRONLY | O_APPEND);
@@ -1006,6 +1015,8 @@ static BOOL FMIsCommitHash(NSString *text) {
     _stateFile = [instance.path stringByAppendingPathComponent:@"run_state"];
     [[NSFileManager defaultManager] removeItemAtPath:_stateFile error:nil];
     environment[@"FUZZY_RUN_STATE_FILE"] = _stateFile;
+    // Versions that know it start the macro once it's open. Older ones ignore it.
+    if (autostart) environment[@"FUZZY_AUTOSTART"] = @"1";
     task.environment = environment;
     task.standardOutput = log;
     task.standardError = log;
@@ -1033,6 +1044,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     NSTask *task = _task;
     if (_closing) return;
     _closing = YES;
+    _restartToken++;
     [self reloadSelecting:[self selected].folder];
     [task terminate];
     // The macro releases held keys before it exits. Force it after 10 seconds.
@@ -1044,7 +1056,11 @@ static BOOL FMIsCommitHash(NSString *text) {
 - (void)macroEnded:(NSTask *)task {
     if (task != _task) return;
     FMInstance *instance = [self instanceInFolder:_runningFolder];
-    BOOL closing = _closing;
+    // A macro that got its window open and then failed can be started again. One that never opened would
+    // only fail the same way.
+    BOOL opened = _opened, closing = _closing;
+    // Started or running, so it's started again the same way.
+    BOOL wasRunning = _macroState == 1 || _macroState == 2 || _macroState == 4 || _macroState == 6;
     _task = nil;
     _runningFolder = nil;
     _opened = _closing = NO;
@@ -1052,14 +1068,35 @@ static BOOL FMIsCommitHash(NSString *text) {
     _usage = nil;
     BOOL clean = task.terminationStatus == 0 || task.terminationReason == NSTaskTerminationReasonUncaughtSignal;
     _notice = clean ? nil : @"Stopped with an error. The log shows what happened.";
-    if (!clean && !closing && instance) {
-        [self notify:[NSString stringWithFormat:@"“%@” stopped with an error", instance.name] body:@"The log shows what happened."];
-    }
+    if (!clean && !closing && instance) [self crashed:instance opened:opened running:wasRunning];
     [self reloadSelecting:[self selected].folder];
     [self syncProfiles];
     void (^then)(void) = _afterClose;
     _afterClose = nil;
     if (then) then();
+}
+
+// Starts the macro again after it stopped with an error, up to 3 times an hour, when Settings allows it.
+- (void)crashed:(FMInstance *)instance opened:(BOOL)opened running:(BOOL)running {
+    NSString *title = [NSString stringWithFormat:@"“%@” stopped with an error", instance.name];
+    NSDate *hourAgo = [NSDate dateWithTimeIntervalSinceNow:-3600];
+    [_crashes filterUsingPredicate:[NSPredicate predicateWithFormat:@"self > %@", hourAgo]];
+    if (![_launcher boolSetting:@"restartOnCrash" fallback:YES] || !opened) {
+        return [self notify:title body:@"The log shows what happened."];
+    }
+    if (_crashes.count >= 3) {
+        _notice = @"Stopped with an error 3 times in an hour, so it wasn't started again. The log shows what happened.";
+        return [self notify:title body:@"It stopped 3 times in an hour, so it wasn't started again."];
+    }
+    [_crashes addObject:[NSDate date]];
+    _notice = @"Stopped with an error. Starting it again in 10 seconds.";
+    [self notify:title body:@"Starting it again in 10 seconds."];
+    NSUInteger token = ++_restartToken;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (token != self->_restartToken || self->_task || self->_busy) return;
+        FMInstance *again = [self instanceInFolder:instance.folder];
+        if (again) [self launch:again autostart:running unattended:YES];
+    });
 }
 
 - (BOOL)shouldQuit {

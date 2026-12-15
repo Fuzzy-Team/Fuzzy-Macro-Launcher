@@ -77,6 +77,10 @@ namespace FuzzyMacroLauncher
         string stateFile;
         // What to do once the running macro has closed.
         Action afterClose;
+        // When the macro last stopped with an error, for the limit on starting it again. A restart that's waiting
+        // goes ahead only while restartToken is unchanged; launching or closing anything changes it.
+        readonly List<DateTime> crashes = new List<DateTime>();
+        int restartToken;
         // The running macro's CPU and memory, measured every 2 seconds, and its recent history for Export Debug.
         UsageMeter meter;
         string usageText;
@@ -1010,10 +1014,10 @@ namespace FuzzyMacroLauncher
             }
             if (running != null)
             {
-                CloseRunning("Close and Launch", "Only one Fuzzy Macro can run at a time.", () => Launch(instance));
+                CloseRunning("Close and Launch", "Only one Fuzzy Macro can run at a time.", () => Launch(instance, false, false));
                 return;
             }
-            Launch(instance);
+            Launch(instance, false, false);
         }
 
         // Asks to close the macro that's running, then runs then once it has.
@@ -1029,8 +1033,11 @@ namespace FuzzyMacroLauncher
             StopMacro(then);
         }
 
-        void Launch(Instance instance)
+        // autostart has the macro start once it's open, instead of waiting for Start. Unattended launches come from a
+        // restart, with nobody to ask, so a problem is a notification.
+        void Launch(Instance instance, bool autostart, bool unattended)
         {
+            restartToken++;
             string python = null, addon = null;
             bool sync = SyncingProfiles;
             Work(report =>
@@ -1039,14 +1046,19 @@ namespace FuzzyMacroLauncher
                 python = launcher.PythonFor(instance, false, report, out addon);
             }, ok =>
             {
-                if (ok) Start(instance, python, addon);
+                if (!ok && unattended) Notify("“" + instance.Name + "” didn't start", "The launcher shows what went wrong.");
+                if (ok) Start(instance, python, addon, autostart, unattended);
             });
         }
 
         // The macro needs administrator rights to read the screen and send input, so Windows asks once.
         // Its window stays hidden and what it prints goes to the instance's log, which the launcher shows.
-        void Start(Instance instance, string python, string addon)
+        void Start(Instance instance, string python, string addon, bool autostart, bool unattended)
         {
+            Action<string> failed = problem =>
+            {
+                if (unattended) Notify("“" + instance.Name + "” didn't start", problem);
+            };
             var src = Path.Combine(instance.MacroPath, "src");
             try
             {
@@ -1056,12 +1068,15 @@ namespace FuzzyMacroLauncher
             }
             catch (Exception e)
             {
+                failed(e.Message);
                 MessageBox.Show(this, e.Message, "Fuzzy Macro couldn't start", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             // An elevated start can't be given environment variables, so cmd sets them. Python writes UTF-8 so
             // the log reads the same on every PC.
             var environment = "set \"PYTHONUNBUFFERED=1\" && set \"PYTHONIOENCODING=utf-8\" && set \"FUZZY_RUN_STATE_FILE=" + instance.StatePath + "\" && "
+                // Versions that know it start the macro once it's open. Older ones ignore it.
+                + (autostart ? "set \"FUZZY_AUTOSTART=1\" && " : "")
                 + (addon != null ? "set \"PYTHONPATH=" + addon + "\" && " : "");
             // -s leaves out packages the user installed for their own Python.
             var command = "(" + environment + "cd /d \"" + src + "\" && \"" + python + "\" -s main.py) >> \"" + instance.LogPath + "\" 2>&1";
@@ -1080,10 +1095,12 @@ namespace FuzzyMacroLauncher
             catch (Win32Exception e) when (e.NativeErrorCode == 1223)
             {
                 SetStatus("Fuzzy Macro needs administrator access. Click Launch and choose Yes.");
+                failed("Fuzzy Macro needs administrator access. Open the launcher and click Launch.");
                 return;
             }
             catch (Exception e)
             {
+                failed(e.Message);
                 MessageBox.Show(this, e.Message, "Fuzzy Macro couldn't start", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
@@ -1113,6 +1130,7 @@ namespace FuzzyMacroLauncher
         void StopMacro(Action then)
         {
             if (closing) return;
+            restartToken++;
             try
             {
                 Process.Start(new ProcessStartInfo("taskkill.exe", "/PID " + running.Id + " /T /F")
@@ -1140,6 +1158,10 @@ namespace FuzzyMacroLauncher
             if (process != running) return;
             bool wasClosing = closing;
             var instance = InstanceIn(runningFolder);
+            // A macro that got its window open and then failed can be started again. One that never opened would
+            // only fail the same way. Started or running, it's started again the same way.
+            bool wasOpened = opened;
+            bool wasRunning = macroState == 1 || macroState == 2 || macroState == 4 || macroState == 6;
             int code = 0;
             try { code = process.ExitCode; }
             catch (InvalidOperationException) { }
@@ -1151,7 +1173,7 @@ namespace FuzzyMacroLauncher
             usageText = null;
             bool clean = wasClosing || code == 0;
             notice = clean ? null : "Stopped with an error. The log shows what happened.";
-            if (!clean && instance != null) Notify("“" + instance.Name + "” stopped with an error", "The log shows what happened.");
+            if (!clean && instance != null) Crashed(instance, wasOpened, wasRunning);
             Reload(Selected != null ? Selected.Folder : null);
             SyncProfiles();
             var then = afterClose;
@@ -1723,6 +1745,37 @@ namespace FuzzyMacroLauncher
                 Notify("Fuzzy Macro Launcher " + launcherUpdate.Version + " is out", "Update it from the launcher's sidebar.");
             }
             if (told.Count != before) launcher.SetNotified(told);
+        }
+
+        // Starts the macro again after it stopped with an error, up to 3 times an hour, when Settings allows it.
+        void Crashed(Instance instance, bool wasOpened, bool wasRunning)
+        {
+            var title = "“" + instance.Name + "” stopped with an error";
+            crashes.RemoveAll(time => time < DateTime.UtcNow.AddHours(-1));
+            if (!launcher.BoolSetting("restartOnCrash", true) || !wasOpened)
+            {
+                Notify(title, "The log shows what happened.");
+                return;
+            }
+            if (crashes.Count >= 3)
+            {
+                notice = "Stopped with an error 3 times in an hour, so it wasn't started again. The log shows what happened.";
+                Notify(title, "It stopped 3 times in an hour, so it wasn't started again.");
+                return;
+            }
+            crashes.Add(DateTime.UtcNow);
+            notice = "Stopped with an error. Starting it again in 10 seconds.";
+            Notify(title, "Starting it again in 10 seconds.");
+            int token = ++restartToken;
+            var timer = new System.Windows.Forms.Timer { Interval = 10000 };
+            timer.Tick += (s, e) =>
+            {
+                timer.Dispose();
+                if (token != restartToken || running != null || busy) return;
+                var again = InstanceIn(instance.Folder);
+                if (again != null) Launch(again, wasRunning, true);
+            };
+            timer.Start();
         }
 
         // Measures the running macro every 2 seconds, keeping the last hour.
