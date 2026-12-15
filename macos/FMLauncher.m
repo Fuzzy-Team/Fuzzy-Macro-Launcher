@@ -275,6 +275,11 @@ static NSString *FMCommitNote(FMInstance *instance) {
         _name = [info[@"name"] isKindOfClass:[NSString class]] ? info[@"name"] : folder;
         _externalPath = [info[@"macro"] isKindOfClass:[NSString class]] ? info[@"macro"] : nil;
         _beta = [info[@"beta"] isEqual:@YES];
+        NSDictionary *schedule = [info[@"schedule"] isKindOfClass:[NSDictionary class]] ? info[@"schedule"] : nil;
+        if ([schedule[@"start"] isKindOfClass:[NSString class]] && [schedule[@"stop"] isKindOfClass:[NSString class]]) {
+            _scheduleStart = schedule[@"start"];
+            _scheduleStop = schedule[@"stop"];
+        }
     }
     return self;
 }
@@ -303,6 +308,7 @@ static NSString *FMCommitNote(FMInstance *instance) {
     NSMutableDictionary *info = [@{@"name": self.name} mutableCopy];
     if (self.externalPath) info[@"macro"] = self.externalPath;
     if (self.beta) info[@"beta"] = @YES;
+    if (self.scheduleStart && self.scheduleStop) info[@"schedule"] = @{@"start": self.scheduleStart, @"stop": self.scheduleStop};
     FMWriteJSON(info, [self.path stringByAppendingPathComponent:@"instance.json"]);
 }
 @end
@@ -560,6 +566,32 @@ static void FMSearch(NSString *root, int depth, NSMutableArray *found) {
         [queue addObjectsFromArray:children[process] ?: @[]];
     }
     return @{@"cpu": @(cpu), @"memory": @(kilobytes * 1024)};
+}
+
+#pragma mark Open at login
+
+// A launch agent opens the launcher at login. It names the app's path, so it's written again each time the
+// launcher opens in case the app moved.
+static NSString *const FMLoginLabel = @"com.fuzzyteam.fuzzymacrolauncher";
+
+static NSString *FMLoginAgentPath(void) {
+    return [NSHomeDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"Library/LaunchAgents/%@.plist", FMLoginLabel]];
+}
+
+- (BOOL)opensAtLogin {
+    return [[NSFileManager defaultManager] fileExistsAtPath:FMLoginAgentPath()];
+}
+
+- (void)setOpensAtLogin:(BOOL)on {
+    NSString *path = FMLoginAgentPath();
+    if (!on) {
+        [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+        return;
+    }
+    [[NSFileManager defaultManager] createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    NSDictionary *agent = @{@"Label": FMLoginLabel, @"ProgramArguments": @[@"/usr/bin/open", [NSBundle mainBundle].bundlePath],
+                            @"RunAtLoad": @YES, @"LimitLoadToSessionType": @"Aqua"};
+    [agent writeToFile:path atomically:YES];
 }
 
 #pragma mark Debug export
