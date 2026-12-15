@@ -67,6 +67,9 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 - (BOOL)trashInstance:(FMInstance *)instance error:(NSError **)error;
 - (NSMutableDictionary *)settings;
 - (void)saveSettings:(NSDictionary *)settings;
+// An on/off setting in launcher.json, and what it is before the user changes it.
+- (BOOL)boolSetting:(NSString *)key fallback:(BOOL)fallback;
+- (void)setBoolSetting:(NSString *)key to:(BOOL)on;
 // Whether the macro with this process id has its window open. The window is a browser talking to the
 // macro's local web server, so a connection to that server means it's open. This runs lsof, so call it
 // off the main thread.

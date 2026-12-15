@@ -9,7 +9,7 @@
 @end
 
 @implementation FMSettingsView {
-    NSButton *_menuBar;
+    NSButton *_menuBar, *_notifications;
     NSTextField *_environmentDetail;
     FMButton *_checkButton, *_setupButton, *_environmentButton;
 }
@@ -96,6 +96,7 @@ static NSString *FMShortPath(NSString *path) {
 
     _checkButton = [self button:@"Check for Updates" action:@selector(check:)];
     _menuBar = [NSButton checkboxWithTitle:@"" target:self action:@selector(menuBarChanged:)];
+    _notifications = [NSButton checkboxWithTitle:@"" target:self action:@selector(notificationsChanged:)];
     _setupButton = [self button:@"Open Setup" action:@selector(setup:)];
     _environmentButton = [self button:@"Open" action:@selector(openEnvironment:)];
     NSTextField *environmentDetail = nil;
@@ -103,6 +104,7 @@ static NSString *FMShortPath(NSString *path) {
     NSView *panel = [self panel:@[
         [self row:version detail:@"Checks for a newer launcher when it opens." control:_checkButton label:NULL],
         [self row:@"Show status in the menu bar" detail:@"See whether the macro is running without opening this window." control:_menuBar label:NULL],
+        [self row:@"Notifications" detail:@"Tells you when the macro stops with an error and when updates are out." control:_notifications label:NULL],
         [self row:@"Setup" detail:@"Permissions, and finding copies of Fuzzy Macro on this Mac." control:_setupButton label:NULL],
         [self row:@"Launcher folder" detail:FMShortPath(_launcher.root) control:[self button:@"Open" action:@selector(openRoot:)] label:NULL],
         [self row:@"Python environment" detail:@"" control:_environmentButton label:&environmentDetail],
@@ -141,6 +143,7 @@ static NSString *FMShortPath(NSString *path) {
 
 - (void)reload {
     _menuBar.state = self.menuBarOn && self.menuBarOn() ? NSControlStateValueOn : NSControlStateValueOff;
+    _notifications.state = [_launcher boolSetting:@"notifications" fallback:YES] ? NSControlStateValueOn : NSControlStateValueOff;
     // attributesOfItemAtPath also finds a link whose target is gone.
     BOOL exists = [[NSFileManager defaultManager] attributesOfItemAtPath:_launcher.environmentPath error:nil] != nil;
     _environmentDetail.stringValue = exists ? [FMShortPath(_launcher.environmentPath) stringByAppendingString:@", shared by every instance and run_macro"]
@@ -155,6 +158,10 @@ static NSString *FMShortPath(NSString *path) {
 
 - (void)menuBarChanged:(NSButton *)box {
     if (self.toggleMenuBar) self.toggleMenuBar();
+}
+
+- (void)notificationsChanged:(NSButton *)box {
+    [_launcher setBoolSetting:@"notifications" to:box.state == NSControlStateValueOn];
 }
 
 - (void)check:(id)sender {

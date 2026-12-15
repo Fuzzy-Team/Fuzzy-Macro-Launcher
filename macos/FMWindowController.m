@@ -6,6 +6,7 @@
 #import "FMSetupView.h"
 #import "FMProfilesView.h"
 #import "FMSettingsView.h"
+#import <UserNotifications/UserNotifications.h>
 #include <fcntl.h>
 #include <signal.h>
 
@@ -142,6 +143,8 @@ static NSString *FMUsageText(NSDictionary *usage) {
     NSString *_usageFolder;
     NSDate *_usageCheckedAt;
     BOOL _measuring;
+    // When updates were last looked for. The launcher can stay open for days, so it looks again now and then.
+    NSDate *_updatesCheckedAt;
 }
 
 - (instancetype)init {
@@ -166,6 +169,7 @@ static NSString *FMUsageText(NSDictionary *usage) {
         if ([_launcher settings][@"setupDone"]) [self findExisting]; else [self showSetup:nil];
         [self checkForUpdates];
         [self checkLauncher:NO];
+        _updatesCheckedAt = [NSDate date];
         _usageRows = [NSMutableArray array];
         // Follows the log as the macro writes it, and notices when the macro's window opens.
         [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
@@ -528,7 +532,7 @@ static BOOL FMTakesBetas(FMInstance *instance) {
 
 // Looks for new versions quietly, once the window is up. Offline just means no update shows.
 - (void)checkForUpdates {
-    if (_releases || _checking) return;
+    if (_checking) return;
     _checking = YES;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         NSArray *releases = [self->_launcher releases:nil];
@@ -536,6 +540,7 @@ static BOOL FMTakesBetas(FMInstance *instance) {
             self->_checking = NO;
             if (releases.count) self->_releases = releases;
             [self refresh];
+            [self notifyUpdates];
         });
     });
 }
@@ -1038,6 +1043,8 @@ static BOOL FMIsCommitHash(NSString *text) {
 
 - (void)macroEnded:(NSTask *)task {
     if (task != _task) return;
+    FMInstance *instance = [self instanceInFolder:_runningFolder];
+    BOOL closing = _closing;
     _task = nil;
     _runningFolder = nil;
     _opened = _closing = NO;
@@ -1045,6 +1052,9 @@ static BOOL FMIsCommitHash(NSString *text) {
     _usage = nil;
     BOOL clean = task.terminationStatus == 0 || task.terminationReason == NSTaskTerminationReasonUncaughtSignal;
     _notice = clean ? nil : @"Stopped with an error. The log shows what happened.";
+    if (!clean && !closing && instance) {
+        [self notify:[NSString stringWithFormat:@"“%@” stopped with an error", instance.name] body:@"The log shows what happened."];
+    }
     [self reloadSelecting:[self selected].folder];
     [self syncProfiles];
     void (^then)(void) = _afterClose;
@@ -1442,7 +1452,7 @@ static BOOL FMIsCommitHash(NSString *text) {
             self->_checkingLauncher = NO;
             if (update) self->_launcherUpdate = update;
             [self refresh];
-            if (!announce) return;
+            if (!announce) return [self notifyUpdates];
             if (update) return [self updateLauncher:nil];
             if (error) return [self alert:@"Couldn't check for updates" info:error.localizedDescription];
             [self alert:@"The launcher is up to date" info:[@"You have version " stringByAppendingString:self->_launcher.launcherVersion]];
@@ -1595,6 +1605,52 @@ static BOOL FMIsCommitHash(NSString *text) {
 
 #pragma mark - Running without the window
 
+// A notification, when Settings allows them. macOS doesn't show one while the launcher is in front, where the
+// window already says it.
+- (void)notify:(NSString *)title body:(NSString *)body {
+    if (![_launcher boolSetting:@"notifications" fallback:YES]) return;
+    if (@available(macOS 10.14, *)) {
+        UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+        [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound completionHandler:^(BOOL granted, NSError *error) {
+            if (!granted) return;
+            UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+            content.title = title;
+            content.body = body;
+            content.sound = [UNNotificationSound defaultSound];
+            [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:[NSUUID UUID].UUIDString content:content trigger:nil]
+                     withCompletionHandler:nil];
+        }];
+    } else {
+        NSUserNotification *notification = [NSUserNotification new];
+        notification.title = title;
+        notification.informativeText = body;
+        notification.soundName = NSUserNotificationDefaultSoundName;
+        [[NSUserNotificationCenter defaultUserNotificationCenter] deliverNotification:notification];
+    }
+}
+
+// Tells the user about each new version once.
+- (void)notifyUpdates {
+    NSMutableDictionary *settings = [_launcher settings];
+    NSMutableArray *told = [settings[@"notified"] isKindOfClass:[NSArray class]] ? [settings[@"notified"] mutableCopy] : [NSMutableArray array];
+    NSUInteger before = told.count;
+    for (FMInstance *instance in _instances) {
+        FMRelease *update = [self updateFor:instance];
+        if (!update || [told containsObject:update.tag]) continue;
+        [told addObject:update.tag];
+        [self notify:[NSString stringWithFormat:@"Fuzzy Macro %@ is out", update.tag]
+                body:[NSString stringWithFormat:@"Update “%@” from the launcher.", instance.name]];
+    }
+    NSString *launcher = _launcherUpdate ? [@"launcher " stringByAppendingString:_launcherUpdate.version] : nil;
+    if (launcher && ![told containsObject:launcher]) {
+        [told addObject:launcher];
+        [self notify:[NSString stringWithFormat:@"Fuzzy Macro Launcher %@ is out", _launcherUpdate.version] body:@"Update it from the launcher's sidebar."];
+    }
+    if (told.count == before) return;
+    settings[@"notified"] = told;
+    [_launcher saveSettings:settings];
+}
+
 // Measures the running macro every 2 seconds, keeping the last hour.
 - (void)measureUsage {
     if (!_task || !_opened || _closing || _measuring || (_usageCheckedAt && -[_usageCheckedAt timeIntervalSinceNow] < 2)) return;
@@ -1691,6 +1747,11 @@ static BOOL FMIsCommitHash(NSString *text) {
     [self probeWindow];
     [self readMacroState];
     [self measureUsage];
+    if (-[_updatesCheckedAt timeIntervalSinceNow] > 6 * 3600) {
+        _updatesCheckedAt = [NSDate date];
+        [self checkForUpdates];
+        [self checkLauncher:NO];
+    }
     if (!_setup.hidden) [_setup refreshPermissions];
 }
 
