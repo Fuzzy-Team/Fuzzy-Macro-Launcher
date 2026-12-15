@@ -92,9 +92,10 @@ namespace FuzzyMacroLauncher
         bool measuring;
         // When updates were last looked for. The launcher stays open for schedules, so it looks again now and then.
         DateTime updatesCheckedAt = DateTime.UtcNow;
-        // The notification area icon, which shows notifications as balloons. It's only there for a moment, until
-        // trayHider hides it.
+        // The status in the notification area, which also shows notifications. When the status is off, the icon is
+        // only there for a notification, until trayHider hides it.
         readonly NotifyIcon tray = new NotifyIcon();
+        readonly ContextMenuStrip trayMenu = Theme.Menu();
         readonly System.Windows.Forms.Timer trayHider = new System.Windows.Forms.Timer { Interval = 15000 };
         // Takes the links other launchers forward, and the link that opened this one.
         Program.Listener listener;
@@ -112,6 +113,10 @@ namespace FuzzyMacroLauncher
             Text = "Fuzzy Macro Launcher";
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             tray.Icon = Icon;
+            tray.ContextMenuStrip = trayMenu;
+            tray.DoubleClick += (s, e) => ShowLauncher();
+            trayMenu.ShowCheckMargin = true;
+            trayMenu.Opening += (s, e) => FillTrayMenu();
             trayHider.Tick += (s, e) =>
             {
                 trayHider.Stop();
@@ -328,6 +333,8 @@ namespace FuzzyMacroLauncher
             profilesPage.RunningFolder = () => runningFolder;
             settingsPage = new SettingsPage(launcher);
             settingsPage.CheckForUpdates = CheckUpdates;
+            settingsPage.TrayOn = () => TrayOn;
+            settingsPage.ToggleTray = ToggleTray;
             Controls.Add(main);
             Controls.Add(profilesPage);
             Controls.Add(settingsPage);
@@ -1742,10 +1749,48 @@ namespace FuzzyMacroLauncher
             return text.Length > length ? text.Substring(0, length - 1) + "…" : text;
         }
 
-        // The icon is shown while a balloon is up.
+        // Menu text, where & marks a shortcut key.
+        static string Plain(string text)
+        {
+            return text.Replace("&", "&&");
+        }
+
+        bool TrayOn
+        {
+            get { return launcher.BoolSetting("menuBar", true); }
+        }
+
+        void ToggleTray()
+        {
+            launcher.SetBoolSetting("menuBar", !TrayOn);
+            UpdateTray();
+            settingsPage.Reload();
+        }
+
+        // What the macro is doing, in the notification area's tooltip.
         void UpdateTray()
         {
-            tray.Visible = trayHider.Enabled;
+            tray.Visible = TrayOn || trayHider.Enabled;
+            tray.Text = Clip("Fuzzy Macro Launcher: " + (running != null ? RunWord() : "Idle"), 63);
+        }
+
+        // The status, Launch or Close for each instance, and the launcher itself. It's built as it opens, so the
+        // instances and state in it are current.
+        void FillTrayMenu()
+        {
+            trayMenu.Items.Clear();
+            var current = running != null ? InstanceIn(runningFolder) : null;
+            trayMenu.Items.Add(new ToolStripMenuItem(Plain(running != null ? (current != null ? current.Name : "Fuzzy Macro") + " — " + RunWord() : "Nothing running")) { Enabled = false });
+            trayMenu.Items.Add(new ToolStripSeparator());
+            foreach (var instance in instances)
+            {
+                var folder = instance.Folder;
+                bool runs = running != null && runningFolder == folder;
+                trayMenu.Items.Add(Plain((runs ? "Close “" : "Launch “") + instance.Name + "”"), null, (s, e) => MenuLaunch(folder));
+            }
+            if (instances.Count > 0) trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add("Show Launcher", null, (s, e) => ShowLauncher());
+            trayMenu.Items.Add(new ToolStripMenuItem("Show Status in Notification Area", null, (s, e) => ToggleTray()) { Checked = TrayOn });
         }
 
         void ShowLauncher()
@@ -1755,15 +1800,39 @@ namespace FuzzyMacroLauncher
             Activate();
         }
 
-        // A notification, when Settings allows them, as a balloon from the notification area icon, which is only there
-        // for a moment. Windows doesn't hold one back while the launcher is in front, so this does, since the window
-        // already says it.
+        // Works like the Launch button. Anything it needs to ask shows the launcher.
+        void MenuLaunch(string folder)
+        {
+            var instance = InstanceIn(folder);
+            if (instance == null) return;
+            if (running != null && runningFolder == folder)
+            {
+                StopMacro(null);
+                return;
+            }
+            if (busy)
+            {
+                ShowLauncher();
+                return;
+            }
+            ShowInstances();
+            Reload(folder);
+            if (running != null) ShowLauncher();
+            Play();
+        }
+
+        // A notification, when Settings allows them, as a balloon from the notification area icon. With the status
+        // turned off, the icon is only there for a moment. Windows doesn't hold one back while the launcher is in
+        // front, so this does, since the window already says it.
         void Notify(string title, string body)
         {
             if (!launcher.BoolSetting("notifications", true) || ActiveForm != null) return;
-            trayHider.Stop();
-            trayHider.Start();
-            UpdateTray();
+            if (!TrayOn)
+            {
+                trayHider.Stop();
+                trayHider.Start();
+                UpdateTray();
+            }
             tray.ShowBalloonTip(10000, Clip(title, 63), Clip(body, 255), ToolTipIcon.Info);
         }
 

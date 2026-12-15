@@ -105,7 +105,7 @@ static NSString *FMShortPath(NSString *path) {
     NSString *version = [@"Version " stringByAppendingString:_launcher.launcherVersion];
     NSView *panel = [self panel:@[
         [self row:version detail:@"Checks for a newer launcher when it opens." control:_checkButton label:NULL],
-        [self row:@"Show status in the menu bar" detail:@"See whether the macro is running without opening this window." control:_menuBar label:NULL],
+        [self row:@"Show status in the menu bar" detail:@"See whether the macro is running, and launch it, without opening this window." control:_menuBar label:NULL],
         [self row:@"Open at login" detail:@"Opens the launcher when you log in, so schedules still run after a restart." control:_login label:NULL],
         [self row:@"Restart the macro if it crashes" detail:@"Starts it again 10 seconds after it stops with an error, up to 3 times an hour." control:_restart label:NULL],
         [self row:@"Notifications" detail:@"Tells you when the macro stops with an error and when updates are out." control:_notifications label:NULL],
