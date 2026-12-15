@@ -6,19 +6,22 @@ using System.Windows.Forms;
 
 namespace FuzzyMacroLauncher
 {
-    // The launcher's own settings: its version and updates, and the folders it keeps. It covers the instance's
-    // side of the window while Settings is chosen in the sidebar.
+    // The launcher's own settings: its version and updates, notifications, and the folders it keeps.
+    // It covers the instance's side of the window while Settings is chosen in the sidebar.
     class SettingsPage : Panel
     {
         const int RowHeight = 62;
 
         readonly Label environmentDetail;
         readonly FlatButton checkButton, environmentButton;
+        readonly CheckBox notificationsBox = new CheckBox { AutoSize = true };
+        readonly Launcher launcher;
 
         public Action CheckForUpdates;
 
         public SettingsPage(Launcher launcher)
         {
+            this.launcher = launcher;
             Dock = DockStyle.Fill;
             Visible = false;
             BackColor = Theme.Background;
@@ -34,10 +37,14 @@ namespace FuzzyMacroLauncher
             environmentButton.Click += (s, e) => Open(Launcher.EnvironmentPath);
             environmentDetail = new Label();
 
+            // Click, not CheckedChanged, so showing the saved state doesn't save it again.
+            notificationsBox.Click += (s, e) => launcher.SetBoolSetting("notifications", notificationsBox.Checked);
+
             // Scrolls when the window is too short for every row.
             var rows = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(0, 8, 0, 8) };
             rows.Controls.Add(Frame(
                 Row("Version " + Launcher.LauncherVersion, new Label { Text = "Checks for a newer launcher when it opens." }, checkButton),
+                Row("Notifications", new Label { Text = "Tells you when the macro stops with an error and when updates are out." }, notificationsBox),
                 Row("Launcher folder", new Label { Text = launcher.Root }, rootButton),
                 Row("Python environment", environmentDetail, environmentButton)));
 
@@ -83,6 +90,7 @@ namespace FuzzyMacroLauncher
         // Reads the launcher's settings again.
         public void Reload()
         {
+            notificationsBox.Checked = launcher.BoolSetting("notifications", true);
             bool exists = Directory.Exists(Launcher.EnvironmentPath);
             environmentDetail.Text = Launcher.EnvironmentPath + (exists ? ", shared by every instance and run_macro"
                                                                         : " isn't there yet. Launching an instance downloads it.");

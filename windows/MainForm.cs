@@ -84,6 +84,12 @@ namespace FuzzyMacroLauncher
         string usageFolder;
         DateTime usageCheckedAt;
         bool measuring;
+        // When updates were last looked for. The launcher can stay open for days, so it looks again now and then.
+        DateTime updatesCheckedAt = DateTime.UtcNow;
+        // The notification area icon, which shows notifications as balloons. It's only there for a moment, until
+        // trayHider hides it.
+        readonly NotifyIcon tray = new NotifyIcon();
+        readonly System.Windows.Forms.Timer trayHider = new System.Windows.Forms.Timer { Interval = 15000 };
         readonly ToolStripMenuItem goBackItem = new ToolStripMenuItem();
         string logFolder;
         long logOffset;
@@ -95,6 +101,12 @@ namespace FuzzyMacroLauncher
         {
             Text = "Fuzzy Macro Launcher";
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            tray.Icon = Icon;
+            trayHider.Tick += (s, e) =>
+            {
+                trayHider.Stop();
+                UpdateTray();
+            };
             Font = Theme.Type("Regular", 10);
             BackColor = Theme.Background;
             ForeColor = Theme.Text;
@@ -318,6 +330,12 @@ namespace FuzzyMacroLauncher
                 ProbeWindow();
                 ReadMacroState();
                 MeasureUsage();
+                if ((DateTime.UtcNow - updatesCheckedAt).TotalHours > 6)
+                {
+                    updatesCheckedAt = DateTime.UtcNow;
+                    CheckForUpdates();
+                    CheckLauncher();
+                }
             };
 
             object selected;
@@ -332,7 +350,17 @@ namespace FuzzyMacroLauncher
             FindExisting();
             CheckForUpdates();
             CheckLauncher();
+            updatesCheckedAt = DateTime.UtcNow;
             ticker.Start();
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            base.OnFormClosed(e);
+            // The icon would stay in the notification area until the mouse passes over it.
+            trayHider.Dispose();
+            tray.Visible = false;
+            tray.Dispose();
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -468,6 +496,7 @@ namespace FuzzyMacroLauncher
             list.Invalidate();
             LayoutSubtitle();
             ShowState();
+            UpdateTray();
         }
 
         // The version, then the update button and Change Version right after it. The empty-state text is long enough
@@ -513,7 +542,7 @@ namespace FuzzyMacroLauncher
         // Looks for new versions quietly, once the window is up. Offline just means no update shows.
         void CheckForUpdates()
         {
-            if (releases != null || checking) return;
+            if (checking) return;
             checking = true;
             var thread = new Thread(() =>
             {
@@ -525,6 +554,7 @@ namespace FuzzyMacroLauncher
                     checking = false;
                     if (found != null && found.Count > 0) releases = found;
                     RefreshView();
+                    NotifyUpdates();
                 });
             });
             thread.IsBackground = true;
@@ -1121,6 +1151,7 @@ namespace FuzzyMacroLauncher
             usageText = null;
             bool clean = wasClosing || code == 0;
             notice = clean ? null : "Stopped with an error. The log shows what happened.";
+            if (!clean && instance != null) Notify("“" + instance.Name + "” stopped with an error", "The log shows what happened.");
             Reload(Selected != null ? Selected.Folder : null);
             SyncProfiles();
             var then = afterClose;
@@ -1230,6 +1261,7 @@ namespace FuzzyMacroLauncher
                     checkingLauncher = false;
                     if (found != null) launcherUpdate = found;
                     RefreshView();
+                    NotifyUpdates();
                     if (!announce) return;
                     if (found != null) UpdateLauncher();
                     else if (problem != null) Dialogs.Choose(this, "Couldn't check for updates", problem, "OK");
@@ -1648,6 +1680,50 @@ namespace FuzzyMacroLauncher
         #endregion
 
         #region Running without the window
+
+        static string Clip(string text, int length)
+        {
+            return text.Length > length ? text.Substring(0, length - 1) + "…" : text;
+        }
+
+        // The icon is shown while a balloon is up.
+        void UpdateTray()
+        {
+            tray.Visible = trayHider.Enabled;
+        }
+
+        // A notification, when Settings allows them, as a balloon from the notification area icon, which is only there
+        // for a moment. Windows doesn't hold one back while the launcher is in front, so this does, since the window
+        // already says it.
+        void Notify(string title, string body)
+        {
+            if (!launcher.BoolSetting("notifications", true) || ActiveForm != null) return;
+            trayHider.Stop();
+            trayHider.Start();
+            UpdateTray();
+            tray.ShowBalloonTip(10000, Clip(title, 63), Clip(body, 255), ToolTipIcon.Info);
+        }
+
+        // Tells the user about each new version once.
+        void NotifyUpdates()
+        {
+            var told = launcher.Notified();
+            int before = told.Count;
+            foreach (var instance in instances)
+            {
+                var update = UpdateFor(instance);
+                if (update == null || told.Contains(update.Tag)) continue;
+                told.Add(update.Tag);
+                Notify("Fuzzy Macro " + update.Tag + " is out", "Update “" + instance.Name + "” from the launcher.");
+            }
+            var label = launcherUpdate != null ? "launcher " + launcherUpdate.Version : null;
+            if (label != null && !told.Contains(label))
+            {
+                told.Add(label);
+                Notify("Fuzzy Macro Launcher " + launcherUpdate.Version + " is out", "Update it from the launcher's sidebar.");
+            }
+            if (told.Count != before) launcher.SetNotified(told);
+        }
 
         // Measures the running macro every 2 seconds, keeping the last hour.
         void MeasureUsage()

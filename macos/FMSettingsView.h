@@ -1,7 +1,8 @@
 #import <Cocoa/Cocoa.h>
 #import "FMLauncher.h"
 
-// The launcher's own settings: its version and updates, the menu bar status, setup, and the folders it keeps.
+// The launcher's own settings: its version and updates, the menu bar status,
+// notifications, setup, and the folders it keeps.
 // It covers the instance's side of the window while Settings is chosen in the sidebar.
 @interface FMSettingsView : NSView
 @property (readonly) FMLauncher *launcher;

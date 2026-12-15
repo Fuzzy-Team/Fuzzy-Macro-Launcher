@@ -358,6 +358,40 @@ namespace FuzzyMacroLauncher
             File.WriteAllText(Path.Combine(Root, "launcher.json"), Json.Serialize(settings));
         }
 
+        // An on/off setting in launcher.json, and what it is before the user changes it.
+        public bool BoolSetting(string key, bool fallback)
+        {
+            object value;
+            return Settings().TryGetValue(key, out value) && value is bool ? (bool)value : fallback;
+        }
+
+        public void SetBoolSetting(string key, bool on)
+        {
+            lock (SyncLock)
+            {
+                var settings = Settings();
+                settings[key] = on;
+                SaveSettings(settings);
+            }
+        }
+
+        // The versions the user was already told about, like 1.4.1 or "launcher 0.3.1".
+        public List<string> Notified()
+        {
+            object told;
+            return Settings().TryGetValue("notified", out told) && told is object[] ? ((object[])told).OfType<string>().ToList() : new List<string>();
+        }
+
+        public void SetNotified(List<string> told)
+        {
+            lock (SyncLock)
+            {
+                var settings = Settings();
+                settings["notified"] = told;
+                SaveSettings(settings);
+            }
+        }
+
         #endregion
 
         #region Network and files

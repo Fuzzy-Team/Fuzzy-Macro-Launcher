@@ -498,6 +498,17 @@ static void FMSearch(NSString *root, int depth, NSMutableArray *found) {
     FMWriteJSON(settings, [self.root stringByAppendingPathComponent:@"launcher.json"]);
 }
 
+- (BOOL)boolSetting:(NSString *)key fallback:(BOOL)fallback {
+    id value = [self settings][key];
+    return [value isKindOfClass:[NSNumber class]] ? [value boolValue] : fallback;
+}
+
+- (void)setBoolSetting:(NSString *)key to:(BOOL)on {
+    NSMutableDictionary *settings = [self settings];
+    settings[key] = @(on);
+    [self saveSettings:settings];
+}
+
 - (BOOL)macroWindowOpen:(pid_t)pid {
     NSString *sockets = FMOutput(@"/usr/sbin/lsof", @[@"-nP", @"-a", @"-iTCP", @"-p", [NSString stringWithFormat:@"%d", pid]]);
     if (!sockets) return NO;
