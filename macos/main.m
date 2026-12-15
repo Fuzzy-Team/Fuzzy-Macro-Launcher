@@ -35,6 +35,10 @@ static NSMenuItem *FMItem(NSString *title, SEL action, NSString *key) {
     else _pendingLink = url;
 }
 
+- (NSMenu *)applicationDockMenu:(NSApplication *)sender {
+    return [self.controller dockMenu];
+}
+
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     NSString *name = @"Fuzzy Macro Launcher";
     NSMenu *menu = [NSMenu new];

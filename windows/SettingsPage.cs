@@ -6,7 +6,7 @@ using System.Windows.Forms;
 
 namespace FuzzyMacroLauncher
 {
-    // The launcher's own settings: its version and updates, opening when Windows
+    // The launcher's own settings: its version and updates, the notification area status, opening when Windows
     // starts, restarts, notifications, and the folders it keeps. It covers the instance's side of the window while
     // Settings is chosen in the sidebar.
     class SettingsPage : Panel
@@ -15,11 +15,14 @@ namespace FuzzyMacroLauncher
 
         readonly Label environmentDetail;
         readonly FlatButton checkButton, environmentButton;
-        readonly CheckBox loginBox = new CheckBox { AutoSize = true };
+        readonly CheckBox trayBox = new CheckBox { AutoSize = true }, loginBox = new CheckBox { AutoSize = true };
         readonly CheckBox restartBox = new CheckBox { AutoSize = true }, notificationsBox = new CheckBox { AutoSize = true };
         readonly Launcher launcher;
 
         public Action CheckForUpdates;
+        // Whether the notification area shows the status, and a change of that, which the window carries out.
+        public Func<bool> TrayOn;
+        public Action ToggleTray;
 
         public SettingsPage(Launcher launcher)
         {
@@ -40,6 +43,7 @@ namespace FuzzyMacroLauncher
             environmentDetail = new Label();
 
             // Click, not CheckedChanged, so showing the saved state doesn't save it again.
+            trayBox.Click += (s, e) => { if (ToggleTray != null) ToggleTray(); };
             loginBox.Click += (s, e) => launcher.OpensAtLogin = loginBox.Checked;
             restartBox.Click += (s, e) => launcher.SetBoolSetting("restartOnCrash", restartBox.Checked);
             notificationsBox.Click += (s, e) => launcher.SetBoolSetting("notifications", notificationsBox.Checked);
@@ -48,6 +52,7 @@ namespace FuzzyMacroLauncher
             var rows = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(0, 8, 0, 8) };
             rows.Controls.Add(Frame(
                 Row("Version " + Launcher.LauncherVersion, new Label { Text = "Checks for a newer launcher when it opens." }, checkButton),
+                Row("Show status in the notification area", new Label { Text = "See whether the macro is running, and launch it, without opening this window." }, trayBox),
                 Row("Open when Windows starts", new Label { Text = "Opens the launcher when Windows starts, so schedules still run after a restart." }, loginBox),
                 Row("Restart the macro if it crashes", new Label { Text = "Starts it again 10 seconds after it stops with an error, up to 3 times an hour." }, restartBox),
                 Row("Notifications", new Label { Text = "Tells you when the macro stops with an error and when updates are out." }, notificationsBox),
@@ -96,6 +101,7 @@ namespace FuzzyMacroLauncher
         // Reads the launcher's settings again.
         public void Reload()
         {
+            trayBox.Checked = TrayOn != null && TrayOn();
             loginBox.Checked = launcher.OpensAtLogin;
             restartBox.Checked = launcher.BoolSetting("restartOnCrash", true);
             notificationsBox.Checked = launcher.BoolSetting("notifications", true);

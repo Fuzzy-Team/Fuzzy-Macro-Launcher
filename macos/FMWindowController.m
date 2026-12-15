@@ -1665,6 +1665,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     NSMenuItem *info = [menu addItemWithTitle:line action:nil keyEquivalent:@""];
     info.enabled = NO;
     [menu addItem:[NSMenuItem separatorItem]];
+    if ([self addLaunchItemsTo:menu]) [menu addItem:[NSMenuItem separatorItem]];
     [menu addItemWithTitle:@"Show Launcher" action:@selector(showLauncher:) keyEquivalent:@""].target = self;
     [menu addItemWithTitle:@"Show Status in Menu Bar" action:@selector(toggleMenuBar:) keyEquivalent:@""].target = self;
     _statusItem.menu = menu;
@@ -1863,6 +1864,36 @@ static BOOL FMIsCommitHash(NSString *text) {
     if (!problem) return;
     [self notify:[NSString stringWithFormat:@"“%@” didn't launch", instance.name] body:problem];
     [self setStatus:problem];
+}
+
+// Launch and Close for each instance, in the menu bar's menu and the Dock's. Returns whether it added any.
+- (BOOL)addLaunchItemsTo:(NSMenu *)menu {
+    for (FMInstance *instance in _instances) {
+        BOOL runs = _task && [_runningFolder isEqualToString:instance.folder];
+        NSMenuItem *item = [menu addItemWithTitle:[NSString stringWithFormat:runs ? @"Close “%@”" : @"Launch “%@”", instance.name]
+                                           action:@selector(menuLaunch:) keyEquivalent:@""];
+        item.target = self;
+        item.representedObject = instance.folder;
+    }
+    return _instances.count > 0;
+}
+
+- (NSMenu *)dockMenu {
+    NSMenu *menu = [NSMenu new];
+    [self addLaunchItemsTo:menu];
+    return menu;
+}
+
+// Works like the Launch button. Anything it needs to ask shows the launcher.
+- (void)menuLaunch:(NSMenuItem *)item {
+    FMInstance *instance = [self instanceInFolder:item.representedObject];
+    if (!instance) return;
+    if (_task && [_runningFolder isEqualToString:instance.folder]) return [self stop];
+    if (_busy) return [self showLauncher:nil];
+    [self showInstances];
+    [self reloadSelecting:instance.folder];
+    if (_task || !_setup.ready) [self showLauncher:nil];
+    [self play:nil];
 }
 
 #pragma mark - Going back and backups
