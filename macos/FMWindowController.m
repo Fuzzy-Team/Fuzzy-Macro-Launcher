@@ -914,14 +914,15 @@ static BOOL FMIsCommitHash(NSString *text) {
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_scanning = NO;
             NSArray *added = found.count ? [self->_launcher adoptInstallations:found] : @[];
-            NSString *message = @"No new Fuzzy Macro found on this Mac.";
+            NSString *result = [self->_launcher instances].count ? @"Nothing new to add."
+                                                                 : @"Didn't find any. Use + in the sidebar to make one.";
             if (added.count) {
                 [self reloadSelecting:[self selected].folder ?: [added.firstObject folder]];
-                message = added.count == 1 ? @"Added the Fuzzy Macro found on this Mac."
-                                           : [NSString stringWithFormat:@"Added %lu Fuzzy Macros found on this Mac.", (unsigned long)added.count];
-                [self setStatus:message];
+                [self setStatus:added.count == 1 ? @"Added the Fuzzy Macro found on this Mac."
+                                                 : [NSString stringWithFormat:@"Added %lu Fuzzy Macros found on this Mac.", (unsigned long)added.count]];
+                result = [NSString stringWithFormat:@"Added %@ to the sidebar.", [[added valueForKey:@"name"] componentsJoinedByString:@", "]];
             }
-            [self->_setup scanFinished:message];
+            [self->_setup scanFinished:result];
         });
     });
 }
@@ -972,11 +973,24 @@ static BOOL FMIsCommitHash(NSString *text) {
     if (_task && [_runningFolder isEqualToString:instance.folder]) return [self stop];
     // The macro won't start without its permissions, so Setup comes first.
     if (!_setup.ready) return [self showSetup:nil];
-    if (_task) {
-        return [self closeRunningMacro:@"Close and Launch" reason:@"Only one Fuzzy Macro can run at a time."
-                                  then:^{ [self launch:instance autostart:NO unattended:NO]; }];
-    }
-    [self launch:instance autostart:NO unattended:NO];
+    void (^go)(void) = ^{
+        if (self->_task) {
+            return [self closeRunningMacro:@"Close and Launch" reason:@"Only one Fuzzy Macro can run at a time."
+                                      then:^{ [self launch:instance autostart:NO unattended:NO]; }];
+        }
+        [self launch:instance autostart:NO unattended:NO];
+    };
+    if (!FMInputBlocked(instance.version)) return go();
+    NSAlert *alert = FMAlert();
+    alert.messageText = @"This version won't work on this macOS";
+    alert.informativeText = [NSString stringWithFormat:@"On macOS 27.3 and later, Fuzzy Macro %@ can't press keys or click in Roblox. "
+                             "Change to version 1.4.1 or newer.", instance.version];
+    [alert addButtonWithTitle:@"Change Version"];
+    [alert addButtonWithTitle:@"Launch Anyway"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response == NSAlertFirstButtonReturn) [self changeVersion:nil];
+        else go();
+    }];
 }
 
 // Asks to close the macro that's running, then runs then once it has.

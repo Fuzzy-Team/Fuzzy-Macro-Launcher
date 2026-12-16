@@ -46,6 +46,12 @@ NSComparisonResult FMCompareVersions(NSString *a, NSString *b) {
     return [la compare:lb];
 }
 
+BOOL FMInputBlocked(NSString *version) {
+    NSOperatingSystemVersion os = [NSProcessInfo processInfo].operatingSystemVersion;
+    BOOL affected = os.majorVersion > 27 || (os.majorVersion == 27 && os.minorVersion >= 3);
+    return affected && version && FMCompareVersions(version, @"1.4.1a") == NSOrderedAscending;
+}
+
 #pragma mark - Network
 
 static NSMutableURLRequest *FMRequest(NSURL *url) {
@@ -979,6 +985,10 @@ static NSArray<NSString *> *FMProfileNames(NSString *root) {
     add(@"Fuzzy Macro files", version != nil, version ? [@"Version " stringByAppendingString:version]
                                                       : @"The files are missing. Change Version or Repair Install puts them back.");
     add(@"This Mac", self.platform != nil, self.platform ? @"Fuzzy Macro can run here." : self.unsupportedReason);
+    if (FMInputBlocked(version)) {
+        add(@"Keys and clicks", NO, [NSString stringWithFormat:@"Version %@ can't press keys or click on this macOS. "
+                                     "Change Version to 1.4.1 or newer.", version]);
+    }
 
     if (![fm attributesOfItemAtPath:self.environmentPath error:nil]) {
         add(@"Python environment", YES, @"Not installed yet. It downloads the first time you launch.");

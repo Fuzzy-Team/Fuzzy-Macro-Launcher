@@ -153,3 +153,6 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 @end
 
 NSComparisonResult FMCompareVersions(NSString *a, NSString *b);
+
+// macOS 27.3 refuses the way Fuzzy Macro sent keys and clicks before 1.4.1a, so older versions can't play there.
+BOOL FMInputBlocked(NSString *version);
