@@ -29,7 +29,15 @@ static NSView *FMNotes(NSString *notes) {
     text.drawsBackground = NO;
     text.textContainerInset = NSMakeSize(6, 8);
     text.autoresizingMask = NSViewWidthSizable;
+    // The text sets its own height from how long it is, and the scroll view starts at the top of it.
+    text.verticallyResizable = YES;
+    text.horizontallyResizable = NO;
+    text.maxSize = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
+    text.textContainer.widthTracksTextView = YES;
     scroll.documentView = text;
+    // Selectable text takes the alert's focus and the alert scrolls it to the end of its first line, which
+    // leaves a long list scrolled down.
+    text.selectable = NO;
     scroll.hasVerticalScroller = YES;
     scroll.drawsBackground = NO;
     scroll.wantsLayer = YES;
@@ -164,6 +172,9 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     // Scheduled runs: the minute last checked, like 23:00, and the instance whose start is due this minute.
     NSString *_scheduleMinute;
     NSString *_scheduleDue;
+    // Why the next run starts and how the running one was asked to close, for the run history. nil is you.
+    NSString *_startReason;
+    NSString *_stopReason;
     // The running macro's CPU and memory, measured every 2 seconds, and its recent history for Export Debug.
     NSDictionary *_usage;
     NSMutableArray<NSString *> *_usageRows;
@@ -548,16 +559,20 @@ static BOOL FMTakesBetas(FMInstance *instance) {
     return instance.beta || (version.length && [[NSCharacterSet letterCharacterSet] characterIsMember:[version characterAtIndex:version.length - 1]]);
 }
 
-// The newest release that's newer than the instance's version.
-- (FMRelease *)updateFor:(FMInstance *)instance {
+// The newest of the releases that's newer than the instance's version.
+static FMRelease *FMNewerRelease(NSArray<FMRelease *> *releases, FMInstance *instance) {
     NSString *version = instance.version;
     if (!version) return nil;
     BOOL beta = FMTakesBetas(instance);
-    for (FMRelease *release in _releases) {
+    for (FMRelease *release in releases) {
         if (release.beta && !beta) continue;
         return FMCompareVersions(release.tag, version) == NSOrderedDescending ? release : nil;
     }
     return nil;
+}
+
+- (FMRelease *)updateFor:(FMInstance *)instance {
+    return FMNewerRelease(_releases, instance);
 }
 
 // Looks for new versions quietly, once the window is up. Offline just means no update shows.
@@ -566,6 +581,7 @@ static BOOL FMTakesBetas(FMInstance *instance) {
     _checking = YES;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         NSArray *releases = [self->_launcher releases:nil];
+        [self->_launcher refreshWarnings];
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_checking = NO;
             if (releases.count) self->_releases = releases;
@@ -604,7 +620,8 @@ static BOOL FMTakesBetas(FMInstance *instance) {
         if ([otherState isEqualToString:@"opened"]) otherState = @"open";
         if (!detail.length && other) detail = [NSString stringWithFormat:@"“%@” is %@.", other.name, otherState];
         if (!detail.length && instance.scheduleStart) {
-            detail = [NSString stringWithFormat:@"Runs every day from %@ to %@.", FMClock(instance.scheduleStart), FMClock(instance.scheduleStop)];
+            detail = [NSString stringWithFormat:@"Runs every day from %@ to %@%@.", FMClock(instance.scheduleStart), FMClock(instance.scheduleStop),
+                      instance.scheduleUpdate ? @", and updates first" : @""];
         }
     }
     _detail.stringValue = detail ?: @"";
@@ -973,6 +990,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     if (_task && [_runningFolder isEqualToString:instance.folder]) return [self stop];
     // The macro won't start without its permissions, so Setup comes first.
     if (!_setup.ready) return [self showSetup:nil];
+    _startReason = nil;
     void (^go)(void) = ^{
         if (self->_task) {
             return [self closeRunningMacro:@"Close and Launch" reason:@"Only one Fuzzy Macro can run at a time."
@@ -980,11 +998,11 @@ static BOOL FMIsCommitHash(NSString *text) {
         }
         [self launch:instance autostart:NO unattended:NO];
     };
-    if (!FMInputBlocked(instance.version)) return go();
+    NSDictionary *warning = [_launcher warningForVersion:instance.version];
+    if (!warning) return go();
     NSAlert *alert = FMAlert();
-    alert.messageText = @"This version won't work on this macOS";
-    alert.informativeText = [NSString stringWithFormat:@"On macOS 27.3 and later, Fuzzy Macro %@ can't press keys or click in Roblox. "
-                             "Change to version 1.4.1 or newer.", instance.version];
+    alert.messageText = warning[@"title"];
+    alert.informativeText = warning[@"message"];
     [alert addButtonWithTitle:@"Change Version"];
     [alert addButtonWithTitle:@"Launch Anyway"];
     [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
@@ -1073,6 +1091,8 @@ static BOOL FMIsCommitHash(NSString *text) {
     }
     _task = task;
     _runningFolder = instance.folder;
+    [instance beginRun:_startReason];
+    _startReason = nil;
     _opened = NO;
     _notice = nil;
     _macroState = -1;
@@ -1101,6 +1121,8 @@ static BOOL FMIsCommitHash(NSString *text) {
     // A macro that got its window open and then failed can be started again. One that never opened would
     // only fail the same way.
     BOOL opened = _opened, closing = _closing;
+    NSString *stopReason = _stopReason;
+    _stopReason = nil;
     // Started or running, so it's started again the same way.
     BOOL wasRunning = _macroState == 1 || _macroState == 2 || _macroState == 4 || _macroState == 6;
     _task = nil;
@@ -1110,6 +1132,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     _usage = nil;
     BOOL clean = task.terminationStatus == 0 || task.terminationReason == NSTaskTerminationReasonUncaughtSignal;
     _notice = clean ? nil : @"Stopped with an error. The log shows what happened.";
+    [instance endRun:!clean ? @"error" : closing ? (stopReason ?: @"closed") : @"exited"];
     if (!clean && !closing && instance) [self crashed:instance opened:opened running:wasRunning];
     [self reloadSelecting:[self selected].folder];
     [self syncProfiles];
@@ -1137,6 +1160,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         if (token != self->_restartToken || self->_task || self->_busy) return;
         FMInstance *again = [self instanceInFolder:instance.folder];
+        self->_startReason = @"restart";
         if (again) [self launch:again autostart:running unattended:YES];
     });
 }
@@ -1362,6 +1386,41 @@ static BOOL FMIsCommitHash(NSString *text) {
     }];
 }
 
+- (void)runHistory:(id)sender {
+    FMInstance *instance = [self selected];
+    NSArray<NSDictionary *> *runs = instance.runs;
+    BOOL running = [self selectedRuns];
+    NSAlert *alert = FMAlert();
+    alert.messageText = [NSString stringWithFormat:@"Run history for “%@”", instance.name];
+    [alert addButtonWithTitle:@"Done"];
+    if (!runs.count) {
+        alert.informativeText = @"Nothing has run yet. Each run is listed here with when it started, how long it ran and how it ended.";
+        return (void)[alert beginSheetModalForWindow:self.window completionHandler:nil];
+    }
+    // The last 7 days, then each run with the newest first.
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970, weekAgo = now - 7 * 86400, seconds = 0;
+    NSUInteger count = 0, errors = 0;
+    NSMutableArray *blocks = [NSMutableArray array];
+    for (NSUInteger i = runs.count; i-- > 0;) {
+        NSDictionary *run = runs[i];
+        BOOL current = running && i == runs.count - 1 && !run[@"end"];
+        if ([run[@"start"] doubleValue] >= weekAgo) {
+            count++;
+            if ([run[@"result"] isEqual:@"error"]) errors++;
+            if (run[@"end"]) seconds += [run[@"end"] doubleValue] - [run[@"start"] doubleValue];
+            else if (current) seconds += now - [run[@"start"] doubleValue];
+        }
+        NSArray *lines = FMRunLines(run, current);
+        [blocks addObject:[NSString stringWithFormat:@"%@\n%@", lines[0], lines[1]]];
+    }
+    long minutes = (long)seconds / 60;
+    alert.informativeText = [NSString stringWithFormat:@"Last 7 days: %lu run%@, %ldh %ldm running%@.", (unsigned long)count, count == 1 ? @"" : @"s",
+                             minutes / 60, minutes % 60,
+                             errors ? [NSString stringWithFormat:@", %lu stopped with an error", (unsigned long)errors] : @""];
+    alert.accessoryView = FMNotes([blocks componentsJoinedByString:@"\n\n"]);
+    [alert beginSheetModalForWindow:self.window completionHandler:nil];
+}
+
 - (void)healthCheck:(id)sender {
     FMInstance *instance = [self selected];
     __block NSArray<NSDictionary *> *checks = nil;
@@ -1383,9 +1442,17 @@ static BOOL FMIsCommitHash(NSString *text) {
         alert.messageText = problems ? @"Something needs attention" : @"Everything looks good";
         alert.informativeText = [lines componentsJoinedByString:@"\n"];
         [alert addButtonWithTitle:@"Done"];
+        [alert addButtonWithTitle:@"Copy Report"];
         if (permission) [alert addButtonWithTitle:@"Open Setup"];
         [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
-            if (response == NSAlertSecondButtonReturn) [self showSetup:nil];
+            if (response == NSAlertSecondButtonReturn) {
+                [[NSPasteboard generalPasteboard] clearContents];
+                [[NSPasteboard generalPasteboard] setString:[self->_launcher reportFor:instance checks:checks
+                                                                               running:[self->_runningFolder isEqualToString:instance.folder]]
+                                                    forType:NSPasteboardTypeString];
+                [self setStatus:@"Copied a report with your versions and the health check. Paste it into a support message."];
+            }
+            if (response == NSAlertThirdButtonReturn) [self showSetup:nil];
         }];
     }];
 }
@@ -1598,7 +1665,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     if (action == @selector(newInstance:) || action == @selector(addExisting:)) return _launcher.platform && _setup.hidden && !_busy;
     BOOL ready = _launcher.platform && [self selected] && _setup.hidden && !_busy;
     if (action == @selector(restoreBackup:)) return _launcher.platform && _setup.hidden && !_busy;
-    if (action == @selector(openFolder:) || action == @selector(healthCheck:) || action == @selector(schedule:) ||
+    if (action == @selector(openFolder:) || action == @selector(healthCheck:) || action == @selector(runHistory:) || action == @selector(schedule:) ||
         action == @selector(copyStartLink:) || action == @selector(backUp:)) return ready;
     // The rest change the instance, so they wait for its macro to close.
     if (action == @selector(duplicate:) || action == @selector(changeVersion:) || action == @selector(updateFromCommit:) ||
@@ -1625,6 +1692,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     };
     add(@"Open Folder", @selector(openFolder:));
     add(@"Health Check…", @selector(healthCheck:));
+    add(@"Run History…", @selector(runHistory:));
     add(@"Schedule…", @selector(schedule:));
     add(@"Copy Start Link", @selector(copyStartLink:));
     [menu addItem:[NSMenuItem separatorItem]];
@@ -1767,7 +1835,10 @@ static BOOL FMIsCommitHash(NSString *text) {
         for (FMInstance *instance in _instances) {
             if (!instance.scheduleStart) continue;
             BOOL runs = _task && [_runningFolder isEqualToString:instance.folder];
-            if (runs && [instance.scheduleStop isEqualToString:minute]) [self stop];
+            if (runs && [instance.scheduleStop isEqualToString:minute]) {
+                _stopReason = @"schedule";
+                [self stop];
+            }
             if ([instance.scheduleStart isEqualToString:minute] || (first && FMInSchedule(minute, instance.scheduleStart, instance.scheduleStop))) {
                 _scheduleDue = instance.folder;
             }
@@ -1778,12 +1849,12 @@ static BOOL FMIsCommitHash(NSString *text) {
     if (!instance || _busy) return;
     _scheduleDue = nil;
     if (_task && [_runningFolder isEqualToString:instance.folder]) return;
-    NSString *problem = [self launchFromOutside:instance autostart:YES];
+    NSString *problem = [self launchFromOutside:instance autostart:YES reason:@"schedule" update:instance.scheduleUpdate];
     if (problem) [self notify:[NSString stringWithFormat:@"“%@” didn't start on schedule", instance.name] body:problem];
 }
 
 // Launches an instance for a schedule or a link, without asking anything. Returns why it couldn't, or nil.
-- (NSString *)launchFromOutside:(FMInstance *)instance autostart:(BOOL)autostart {
+- (NSString *)launchFromOutside:(FMInstance *)instance autostart:(BOOL)autostart reason:(NSString *)reason update:(BOOL)update {
     if (!_launcher.platform) return _launcher.unsupportedReason;
     if (_busy) return @"The launcher was busy. Try again when it's done.";
     if (_task) return [NSString stringWithFormat:@"“%@” is running, and only one Fuzzy Macro can run at a time.",
@@ -1791,8 +1862,35 @@ static BOOL FMIsCommitHash(NSString *text) {
     if (!_setup.ready) return @"Fuzzy Macro needs permissions first. Open Setup in the launcher.";
     [self showInstances];
     [self reloadSelecting:instance.folder];
-    [self launch:instance autostart:autostart unattended:YES];
+    _startReason = reason;
+    // An instance installed from a commit stays on it, since that was chosen on purpose.
+    if (update && !instance.commit) [self updateThenLaunch:instance autostart:autostart];
+    else [self launch:instance autostart:autostart unattended:YES];
     return nil;
+}
+
+// A scheduled start with Update before starting: installs the newest version, then launches. When it can't
+// update, it launches what's there, since a missed run costs more than an old version.
+- (void)updateThenLaunch:(FMInstance *)instance autostart:(BOOL)autostart {
+    __block NSArray *releases = nil;
+    __block NSString *updated = nil, *failed = nil;
+    [self work:^BOOL(FMProgress progress, NSError **error) {
+        progress(-1, @"Checking for updates");
+        releases = [self->_launcher releases:nil];
+        FMRelease *release = FMNewerRelease(releases, instance);
+        if (!release) return YES;
+        progress(-1, [NSString stringWithFormat:@"Updating to %@", release.tag]);
+        NSError *problem = nil;
+        if ([self->_launcher installRelease:release.tag into:instance progress:progress error:&problem]) updated = release.tag;
+        else failed = problem.localizedDescription ?: @"Something went wrong.";
+        return YES;
+    } done:^(BOOL ok) {
+        if (releases.count) self->_releases = releases;
+        if (updated) [self notify:[NSString stringWithFormat:@"“%@” updated to %@", instance.name, updated] body:@"Starting it now."];
+        if (failed) [self notify:[NSString stringWithFormat:@"“%@” couldn't update", instance.name]
+                            body:[failed stringByAppendingString:@" Starting the version it has."]];
+        [self launch:instance autostart:autostart unattended:YES];
+    }];
 }
 
 - (void)schedule:(id)sender {
@@ -1800,12 +1898,13 @@ static BOOL FMIsCommitHash(NSString *text) {
     NSAlert *alert = FMAlert();
     alert.messageText = [NSString stringWithFormat:@"Schedule “%@”", instance.name];
     alert.informativeText = @"Fuzzy Macro starts at the first time and closes at the second, every day. The launcher has to be open, "
-                             "so turn on Open at login in Settings to keep the schedule after a restart.";
+                             "so turn on Open at login in Settings to keep the schedule after a restart. Update before starting installs the newest "
+                             "version first.";
     [alert addButtonWithTitle:@"Save"];
     [alert addButtonWithTitle:@"Cancel"];
-    NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 92)];
+    NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 124)];
     NSButton *on = [NSButton checkboxWithTitle:@"Run every day" target:nil action:nil];
-    on.frame = NSMakeRect(0, 70, 300, 20);
+    on.frame = NSMakeRect(0, 102, 300, 20);
     on.state = instance.scheduleStart ? NSControlStateValueOn : NSControlStateValueOff;
     [box addSubview:on];
     NSDatePicker *(^picker)(NSString *, NSString *, CGFloat) = ^NSDatePicker *(NSString *label, NSString *time, CGFloat y) {
@@ -1823,8 +1922,13 @@ static BOOL FMIsCommitHash(NSString *text) {
         [box addSubview:field];
         return field;
     };
-    NSDatePicker *start = picker(@"Start at", instance.scheduleStart ?: @"23:00", 36);
-    NSDatePicker *stop = picker(@"Close at", instance.scheduleStop ?: @"07:00", 2);
+    NSDatePicker *start = picker(@"Start at", instance.scheduleStart ?: @"23:00", 68);
+    NSDatePicker *stop = picker(@"Close at", instance.scheduleStop ?: @"07:00", 34);
+    NSButton *update = [NSButton checkboxWithTitle:@"Update before starting" target:nil action:nil];
+    update.frame = NSMakeRect(0, 4, 300, 20);
+    update.state = instance.scheduleUpdate ? NSControlStateValueOn : NSControlStateValueOff;
+    update.toolTip = @"Installs the newest version first. If it can't, it starts the one it has. Go Back returns to the old one.";
+    [box addSubview:update];
     alert.accessoryView = box;
     if ([alert runModal] != NSAlertFirstButtonReturn) return;
     NSString *(^time)(NSDatePicker *) = ^NSString *(NSDatePicker *field) {
@@ -1837,6 +1941,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     }
     instance.scheduleStart = scheduled ? time(start) : nil;
     instance.scheduleStop = scheduled ? time(stop) : nil;
+    instance.scheduleUpdate = scheduled && update.state == NSControlStateValueOn;
     [instance save];
     [self reloadSelecting:instance.folder];
 }
@@ -1874,7 +1979,7 @@ static BOOL FMIsCommitHash(NSString *text) {
         return [self setStatus:problem];
     }
     if (_task && [_runningFolder isEqualToString:instance.folder]) return;
-    NSString *problem = [self launchFromOutside:instance autostart:[action isEqualToString:@"start"]];
+    NSString *problem = [self launchFromOutside:instance autostart:[action isEqualToString:@"start"] reason:@"link" update:NO];
     if (!problem) return;
     [self notify:[NSString stringWithFormat:@"“%@” didn't launch", instance.name] body:problem];
     [self setStatus:problem];

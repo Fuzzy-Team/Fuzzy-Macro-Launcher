@@ -20,4 +20,6 @@ Get the latest zip from the [releases page](https://github.com/Fuzzy-Team/Fuzzy-
 - Windows app: `dotnet build windows -c Release`.
 - Python runtimes and add-ons: `python3 runtimes/build.py <id>`. Mac ones build on a Mac and Windows ones build on Windows. Upload the archive from `dist/` to the `runtimes` release, then commit `runtimes.json`.
 
+`compat.json` lists versions of the macro that can't work on a Mac, like 1.4.0 and older on macOS 27.3. The Mac launcher warns before launching one and in Health Check. It reads the copy on `main`, so a new entry reaches people without a launcher release, and the app carries the list it was built with.
+
 Pushing a `v*` tag builds both apps and publishes them as a release.

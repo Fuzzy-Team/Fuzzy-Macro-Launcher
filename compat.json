@@ -1,0 +1,12 @@
+{
+  "macos": [
+    {
+      "os": {"from": "27.3"},
+      "versions": {"before": "1.4.1a"},
+      "name": "Keys and clicks",
+      "title": "This version won't work on this macOS",
+      "message": "On macOS 27.3 and later, Fuzzy Macro {version} can't press keys or click in Roblox. Change to version 1.4.1 or newer.",
+      "health": "Version {version} can't press keys or click on this macOS. Change Version to 1.4.1 or newer."
+    }
+  ]
+}

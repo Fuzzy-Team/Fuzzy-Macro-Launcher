@@ -69,6 +69,18 @@ namespace FuzzyMacroLauncher
         public string Detail;
     }
 
+    // One time the macro ran, from history.json in the instance's folder. A run with no End is running now, or
+    // the launcher closed while it ran.
+    class Run
+    {
+        // Seconds since 1970.
+        public long Start;
+        public long? End;
+        public string Version = "";
+        // Why it started (you, schedule, restart, link) and how it ended (closed, schedule, error, exited).
+        public string Reason = "you", Result;
+    }
+
     class Instance
     {
         public string Folder;
@@ -81,9 +93,12 @@ namespace FuzzyMacroLauncher
         public bool Beta;
         // A daily run: start and stop times like 23:00, or null when the instance has no schedule.
         public string ScheduleStart, ScheduleStop;
+        // Whether a scheduled start installs the newest version first.
+        public bool ScheduleUpdate;
         public string MacroPath { get { return ExternalPath ?? System.IO.Path.Combine(Path, "macro"); } }
         // What the macro prints while the launcher runs it.
         public string LogPath { get { return System.IO.Path.Combine(Path, "latest.log"); } }
+        public string HistoryPath { get { return System.IO.Path.Combine(Path, "history.json"); } }
         // The macro writes its run state here as it changes.
         public string StatePath { get { return System.IO.Path.Combine(Path, "run_state"); } }
 
@@ -209,6 +224,8 @@ namespace FuzzyMacroLauncher
             {
                 instance.ScheduleStart = (string)start;
                 instance.ScheduleStop = (string)stop;
+                object update;
+                instance.ScheduleUpdate = times.TryGetValue("update", out update) && update is bool && (bool)update;
             }
             return instance;
         }
@@ -339,12 +356,109 @@ namespace FuzzyMacroLauncher
         }
 
         // Pass null for both to stop running the instance on a schedule.
-        public void SetSchedule(Instance instance, string start, string stop)
+        public void SetSchedule(Instance instance, string start, string stop, bool update)
         {
             instance.ScheduleStart = start;
             instance.ScheduleStop = stop;
+            instance.ScheduleUpdate = start != null && update;
             SaveInstance(instance);
         }
+
+        #region Run history
+
+        static long Now()
+        {
+            return DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        }
+
+        static bool IsNumber(object value)
+        {
+            return value is int || value is long || value is decimal || value is double;
+        }
+
+        // Each time the macro ran, oldest first. The last 50 are kept.
+        public List<Run> Runs(Instance instance)
+        {
+            var runs = new List<Run>();
+            var list = ReadJson(instance.HistoryPath) as object[];
+            if (list == null) return runs;
+            foreach (var item in list.OfType<Dictionary<string, object>>())
+            {
+                object start, end, version, reason, result;
+                if (!item.TryGetValue("start", out start) || !IsNumber(start)) continue;
+                var run = new Run { Start = Convert.ToInt64(start) };
+                if (item.TryGetValue("end", out end) && IsNumber(end)) run.End = Convert.ToInt64(end);
+                if (item.TryGetValue("version", out version) && version is string) run.Version = (string)version;
+                if (item.TryGetValue("reason", out reason) && reason is string) run.Reason = (string)reason;
+                if (item.TryGetValue("result", out result) && result is string) run.Result = (string)result;
+                runs.Add(run);
+            }
+            return runs;
+        }
+
+        void SaveRuns(Instance instance, List<Run> runs)
+        {
+            var list = runs.Select(run =>
+            {
+                var item = new Dictionary<string, object> { { "start", run.Start }, { "version", run.Version }, { "reason", run.Reason } };
+                if (run.End != null) item["end"] = run.End.Value;
+                if (run.Result != null) item["result"] = run.Result;
+                return item;
+            }).ToList();
+            try { File.WriteAllText(instance.HistoryPath, Json.Serialize(list)); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        // A run is written when it starts and finished when it ends.
+        public void BeginRun(Instance instance, string reason)
+        {
+            var runs = Runs(instance);
+            runs.Add(new Run { Start = Now(), Version = instance.Version ?? "", Reason = reason ?? "you" });
+            if (runs.Count > 50) runs.RemoveRange(0, runs.Count - 50);
+            SaveRuns(instance, runs);
+        }
+
+        public void EndRun(Instance instance, string result)
+        {
+            var runs = Runs(instance);
+            if (runs.Count == 0 || runs[runs.Count - 1].End != null) return;
+            runs[runs.Count - 1].End = Now();
+            runs[runs.Count - 1].Result = result;
+            SaveRuns(instance, runs);
+        }
+
+        static string Duration(long seconds)
+        {
+            seconds = Math.Max(0, seconds);
+            long hours = seconds / 3600, minutes = seconds % 3600 / 60;
+            if (hours > 0) return hours + "h " + minutes + "m";
+            if (minutes > 0) return minutes + "m";
+            return seconds + "s";
+        }
+
+        // A run as two lines: when it ran, and how it started and ended.
+        public static string[] RunLines(Run run, bool runningNow)
+        {
+            var head = new List<string> { DateTimeOffset.FromUnixTimeSeconds(run.Start).LocalDateTime.ToString("g", CultureInfo.CurrentCulture) };
+            if (run.End != null) head.Add(Duration(run.End.Value - run.Start));
+            else if (runningNow) head.Add(Duration(Now() - run.Start));
+            if (run.Version.Length > 0) head.Add(run.Version);
+            var started = new Dictionary<string, string>
+            {
+                { "schedule", "Started by the schedule" }, { "restart", "Started again after an error" }, { "link", "Started from a link" },
+            };
+            var ended = new Dictionary<string, string>
+            {
+                { "closed", "Closed" }, { "schedule", "Closed on schedule" }, { "error", "Stopped with an error" }, { "exited", "Ended on its own" },
+            };
+            string began, how;
+            if (!started.TryGetValue(run.Reason ?? "", out began)) began = "Started by you";
+            if (run.Result == null || !ended.TryGetValue(run.Result, out how)) how = runningNow ? "Running now" : "The launcher closed while it ran";
+            return new[] { string.Join("  ·  ", head), began + ". " + how + "." };
+        }
+
+        #endregion
 
         void SaveInstance(Instance instance)
         {
@@ -353,7 +467,9 @@ namespace FuzzyMacroLauncher
             if (instance.Beta) info["beta"] = true;
             if (instance.ScheduleStart != null && instance.ScheduleStop != null)
             {
-                info["schedule"] = new Dictionary<string, object> { { "start", instance.ScheduleStart }, { "stop", instance.ScheduleStop } };
+                var schedule = new Dictionary<string, object> { { "start", instance.ScheduleStart }, { "stop", instance.ScheduleStop } };
+                if (instance.ScheduleUpdate) schedule["update"] = true;
+                info["schedule"] = schedule;
             }
             File.WriteAllText(Path.Combine(instance.Path, "instance.json"), Json.Serialize(info));
         }
@@ -1200,6 +1316,44 @@ namespace FuzzyMacroLauncher
                 Detail = gigabytes.ToString("0.0") + " GB free" + (gigabytes >= 1 ? "" : ". Free some space so updates can install."),
             });
             return checks;
+        }
+
+        static string WindowsName()
+        {
+            const string key = @"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+            try
+            {
+                var name = Registry.GetValue(key, "ProductName", null) as string ?? "Windows";
+                var display = Registry.GetValue(key, "DisplayVersion", null) as string ?? Registry.GetValue(key, "ReleaseId", null) as string;
+                var build = Registry.GetValue(key, "CurrentBuildNumber", null) as string;
+                return name + (display != null ? " " + display : "") + (build != null ? " (build " + build + ")" : "");
+            }
+            catch (Exception) { return "Windows"; }
+        }
+
+        // What to paste into a support message: versions, this PC, the health check and the last runs.
+        public string Report(Instance instance, List<Check> checks, bool running)
+        {
+            var lines = new List<string>
+            {
+                "Fuzzy Macro Launcher " + LauncherVersion,
+                WindowsName() + ", " + (Environment.Is64BitOperatingSystem ? "64-bit" : "32-bit"),
+            };
+            var commit = instance.Commit;
+            lines.Add("Fuzzy Macro " + (instance.Version ?? "not installed") + (instance.Beta ? ", betas on" : "")
+                + (commit != null ? ", from commit " + commit.Substring(0, Math.Min(7, commit.Length)) : "")
+                + (instance.ExternalPath != null ? ", a copy that was already on this PC" : ""));
+            lines.Add("");
+            foreach (var check in checks) lines.Add((check.Ok ? "OK" : "Problem") + "  " + check.Name + ": " + check.Detail);
+            var runs = Runs(instance);
+            if (runs.Count > 0)
+            {
+                lines.Add("");
+                lines.Add("Last runs");
+                var last = runs.Skip(Math.Max(0, runs.Count - 3)).Reverse().ToList();
+                for (int i = 0; i < last.Count; i++) lines.Add(string.Join(". ", RunLines(last[i], running && i == 0)));
+            }
+            return string.Join("\n", lines);
         }
 
         #endregion

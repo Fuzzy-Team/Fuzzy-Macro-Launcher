@@ -83,6 +83,8 @@ namespace FuzzyMacroLauncher
         int restartToken;
         // Scheduled runs: the minute last checked, like 23:00, and the instance whose start is due this minute.
         string scheduleMinute, scheduleDue;
+        // Why the next run starts and how the running one was asked to close, for the run history. null is you.
+        string startReason, stopReason;
         // The running macro's CPU and memory, measured every 2 seconds, and its recent history for Export Debug.
         UsageMeter meter;
         string usageText;
@@ -201,6 +203,7 @@ namespace FuzzyMacroLauncher
 
             AddMenuItem("Open Folder", () => Process.Start("explorer.exe", "\"" + Selected.MacroPath + "\""), false);
             AddMenuItem("Health Check…", HealthCheck, false);
+            AddMenuItem("Run History…", RunHistory, false);
             AddMenuItem("Schedule…", ScheduleInstance, false);
             AddMenuItem("Copy Start Link", CopyStartLink, false);
             instanceMenu.Items.Add(new ToolStripSeparator());
@@ -551,18 +554,23 @@ namespace FuzzyMacroLauncher
             return instance.Beta || (!string.IsNullOrEmpty(version) && char.IsLetter(version[version.Length - 1]));
         }
 
-        // The newest release that's newer than the instance's version.
-        Release UpdateFor(Instance instance)
+        // The newest of the releases that's newer than the instance's version.
+        static Release NewerRelease(List<Release> list, Instance instance)
         {
             var version = instance.Version;
-            if (version == null || releases == null) return null;
+            if (version == null || list == null) return null;
             bool beta = TakesBetas(instance);
-            foreach (var release in releases)
+            foreach (var release in list)
             {
                 if (release.Beta && !beta) continue;
                 return Versions.Compare(release.Tag, version) > 0 ? release : null;
             }
             return null;
+        }
+
+        Release UpdateFor(Instance instance)
+        {
+            return NewerRelease(releases, instance);
         }
 
         // Looks for new versions quietly, once the window is up. Offline just means no update shows.
@@ -622,7 +630,8 @@ namespace FuzzyMacroLauncher
                     if (string.IsNullOrEmpty(text) && other != null) text = "“" + other.Name + "” is " + otherState + ".";
                     if (string.IsNullOrEmpty(text) && ready && instance.ScheduleStart != null)
                     {
-                        text = "Runs every day from " + Clock(instance.ScheduleStart) + " to " + Clock(instance.ScheduleStop) + ".";
+                        text = "Runs every day from " + Clock(instance.ScheduleStart) + " to " + Clock(instance.ScheduleStop)
+                            + (instance.ScheduleUpdate ? ", and updates first" : "") + ".";
                     }
                 }
                 detail.Text = text ?? "";
@@ -1040,9 +1049,11 @@ namespace FuzzyMacroLauncher
             }
             if (running != null)
             {
+                startReason = null;
                 CloseRunning("Close and Launch", "Only one Fuzzy Macro can run at a time.", () => Launch(instance, false, false));
                 return;
             }
+            startReason = null;
             Launch(instance, false, false);
         }
 
@@ -1133,6 +1144,8 @@ namespace FuzzyMacroLauncher
             if (process == null) return;
             running = process;
             runningFolder = instance.Folder;
+            launcher.BeginRun(instance, startReason);
+            startReason = null;
             stateFile = instance.StatePath;
             opened = closing = false;
             macroState = -1;
@@ -1153,7 +1166,7 @@ namespace FuzzyMacroLauncher
 
         // The macro runs with administrator rights, so ending it takes an elevated taskkill and Windows asks again.
         // then runs once the macro has closed.
-        void StopMacro(Action then)
+        void StopMacro(Action then, string reason = null)
         {
             if (closing) return;
             restartToken++;
@@ -1167,6 +1180,7 @@ namespace FuzzyMacroLauncher
                 });
                 closing = true;
                 afterClose = then;
+                stopReason = reason;
                 RefreshView();
             }
             catch (Win32Exception e) when (e.NativeErrorCode == 1223)
@@ -1183,6 +1197,8 @@ namespace FuzzyMacroLauncher
         {
             if (process != running) return;
             bool wasClosing = closing;
+            var why = stopReason;
+            stopReason = null;
             var instance = InstanceIn(runningFolder);
             // A macro that got its window open and then failed can be started again. One that never opened would
             // only fail the same way. Started or running, it's started again the same way.
@@ -1199,6 +1215,7 @@ namespace FuzzyMacroLauncher
             usageText = null;
             bool clean = wasClosing || code == 0;
             notice = clean ? null : "Stopped with an error. The log shows what happened.";
+            if (instance != null) launcher.EndRun(instance, !clean ? "error" : wasClosing ? (why ?? "closed") : "exited");
             if (!clean && instance != null) Crashed(instance, wasOpened, wasRunning);
             Reload(Selected != null ? Selected.Folder : null);
             SyncProfiles();
@@ -1383,8 +1400,52 @@ namespace FuzzyMacroLauncher
             {
                 if (!ok) return;
                 var lines = checks.Select(c => (c.Ok ? "OK" : "Problem") + "  " + c.Name + ": " + c.Detail);
-                Dialogs.Choose(this, checks.All(c => c.Ok) ? "Everything looks good" : "Something needs attention", string.Join("\n", lines), "Done");
+                var answer = Dialogs.Choose(this, checks.All(c => c.Ok) ? "Everything looks good" : "Something needs attention", string.Join("\n", lines),
+                    "Copy Report", "Done");
+                if (answer != 0) return;
+                try { Clipboard.SetText(launcher.Report(instance, checks, running != null && runningFolder == instance.Folder)); }
+                catch (ExternalException e)
+                {
+                    MessageBox.Show(this, e.Message, "Couldn't copy the report", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                SetStatus("Copied a report with your versions and the health check. Paste it into a support message.");
             });
+        }
+
+        void RunHistory()
+        {
+            var instance = Selected;
+            var runs = launcher.Runs(instance);
+            bool isRunning = running != null && runningFolder == instance.Folder;
+            var title = "Run history for “" + instance.Name + "”";
+            if (runs.Count == 0)
+            {
+                Dialogs.Choose(this, title, "Nothing has run yet. Each run is listed here with when it started, how long it ran and how it ended.", "Done");
+                return;
+            }
+            // The last 7 days, then each run with the newest first.
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            long weekAgo = now - 7 * 86400, seconds = 0;
+            int count = 0, errors = 0;
+            var blocks = new List<string>();
+            for (int i = runs.Count - 1; i >= 0; i--)
+            {
+                var run = runs[i];
+                bool current = isRunning && i == runs.Count - 1 && run.End == null;
+                if (run.Start >= weekAgo)
+                {
+                    count++;
+                    if (run.Result == "error") errors++;
+                    if (run.End != null) seconds += run.End.Value - run.Start;
+                    else if (current) seconds += now - run.Start;
+                }
+                blocks.Add(string.Join("\n", Launcher.RunLines(run, current)));
+            }
+            long minutes = seconds / 60;
+            var summary = "Last 7 days: " + count + " run" + (count == 1 ? "" : "s") + ", " + minutes / 60 + "h " + minutes % 60 + "m running"
+                + (errors > 0 ? ", " + errors + " stopped with an error" : "") + ".";
+            Dialogs.Choose(this, title, summary, new DialogOptions { Details = string.Join("\n\n", blocks) }, "Done");
         }
 
         bool SyncingProfiles
@@ -1883,6 +1944,7 @@ namespace FuzzyMacroLauncher
                 timer.Dispose();
                 if (token != restartToken || running != null || busy) return;
                 var again = InstanceIn(instance.Folder);
+                startReason = "restart";
                 if (again != null) Launch(again, wasRunning, true);
             };
             timer.Start();
@@ -1931,7 +1993,7 @@ namespace FuzzyMacroLauncher
                 {
                     if (instance.ScheduleStart == null) continue;
                     bool runs = running != null && runningFolder == instance.Folder;
-                    if (runs && instance.ScheduleStop == minute) StopMacro(null);
+                    if (runs && instance.ScheduleStop == minute) StopMacro(null, "schedule");
                     if (instance.ScheduleStart == minute || (first && InSchedule(minute, instance.ScheduleStart, instance.ScheduleStop))) scheduleDue = instance.Folder;
                 }
             }
@@ -1940,12 +2002,12 @@ namespace FuzzyMacroLauncher
             if (due == null || busy) return;
             scheduleDue = null;
             if (running != null && runningFolder == due.Folder) return;
-            var problem = LaunchFromOutside(due, true);
+            var problem = LaunchFromOutside(due, true, "schedule", due.ScheduleUpdate);
             if (problem != null) Notify("“" + due.Name + "” didn't start on schedule", problem);
         }
 
         // Launches an instance for a schedule or a link, without asking anything. Returns why it couldn't, or null.
-        string LaunchFromOutside(Instance instance, bool autostart)
+        string LaunchFromOutside(Instance instance, bool autostart, string reason, bool update)
         {
             if (busy) return "The launcher was busy. Try again when it's done.";
             if (running != null)
@@ -1955,14 +2017,46 @@ namespace FuzzyMacroLauncher
             }
             ShowInstances();
             Reload(instance.Folder);
-            Launch(instance, autostart, true);
+            startReason = reason;
+            // An instance installed from a commit stays on it, since that was chosen on purpose.
+            if (update && instance.Commit == null) UpdateThenLaunch(instance, autostart);
+            else Launch(instance, autostart, true);
             return null;
+        }
+
+        // A scheduled start with Update before starting: installs the newest version, then launches. When it can't
+        // update, it launches what's there, since a missed run costs more than an old version.
+        void UpdateThenLaunch(Instance instance, bool autostart)
+        {
+            List<Release> found = null;
+            string updated = null, failed = null;
+            Work(report =>
+            {
+                report(-1, "Checking for updates");
+                try { found = launcher.Releases(); }
+                catch (Exception) { }
+                var release = NewerRelease(found, instance);
+                if (release == null) return;
+                report(-1, "Updating to " + release.Tag);
+                try
+                {
+                    launcher.InstallRelease(release.Tag, instance, report);
+                    updated = release.Tag;
+                }
+                catch (Exception e) { failed = e.Message; }
+            }, ok =>
+            {
+                if (found != null && found.Count > 0) releases = found;
+                if (updated != null) Notify("“" + instance.Name + "” updated to " + updated, "Starting it now.");
+                if (failed != null) Notify("“" + instance.Name + "” couldn't update", failed + " Starting the version it has.");
+                Launch(instance, autostart, true);
+            });
         }
 
         void ScheduleInstance()
         {
             var instance = Selected;
-            bool scheduled;
+            bool scheduled, update;
             string start, stop;
             using (var dialog = new Form
             {
@@ -1982,7 +2076,8 @@ namespace FuzzyMacroLauncher
                 layout.Controls.Add(new Label
                 {
                     Text = "Fuzzy Macro starts at the first time and closes at the second, every day. The launcher has to be open, "
-                        + "so turn on Open when Windows starts in Settings to keep the schedule after a restart.",
+                        + "so turn on Open when Windows starts in Settings to keep the schedule after a restart. Update before starting "
+                        + "installs the newest version first.",
                     AutoSize = true,
                     MaximumSize = new Size(360, 0),
                     Margin = new Padding(0, 0, 0, 12),
@@ -1997,6 +2092,8 @@ namespace FuzzyMacroLauncher
                 times.Controls.Add(new Label { Text = "Close at", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1);
                 times.Controls.Add(stopBox, 1, 1);
                 layout.Controls.Add(times);
+                var updateBox = new CheckBox { Text = "Update before starting", AutoSize = true, Checked = instance.ScheduleUpdate, Margin = new Padding(0, 0, 0, 12) };
+                layout.Controls.Add(updateBox);
                 var ok = new FlatButton("Save", ButtonKind.Primary) { DialogResult = DialogResult.OK, Size = new Size(110, 38) };
                 var cancel = new FlatButton("Cancel", ButtonKind.Quiet) { DialogResult = DialogResult.Cancel, Size = new Size(110, 38) };
                 var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Width = 360, Margin = new Padding(0) };
@@ -2015,6 +2112,7 @@ namespace FuzzyMacroLauncher
                 }
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
                 scheduled = on.Checked;
+                update = updateBox.Checked;
                 start = startBox.Value.ToString("HH:mm", CultureInfo.InvariantCulture);
                 stop = stopBox.Value.ToString("HH:mm", CultureInfo.InvariantCulture);
             }
@@ -2023,7 +2121,7 @@ namespace FuzzyMacroLauncher
                 Dialogs.Choose(this, "Pick two different times", "The schedule needs a time to start and a different time to close.", "OK");
                 return;
             }
-            launcher.SetSchedule(instance, scheduled ? start : null, scheduled ? stop : null);
+            launcher.SetSchedule(instance, scheduled ? start : null, scheduled ? stop : null, update);
             Reload(instance.Folder);
         }
 
@@ -2091,7 +2189,7 @@ namespace FuzzyMacroLauncher
                 return;
             }
             if (running != null && runningFolder == instance.Folder) return;
-            var problem = LaunchFromOutside(instance, action == "start");
+            var problem = LaunchFromOutside(instance, action == "start", "link", false);
             if (problem == null) return;
             Notify("“" + instance.Name + "” didn't launch", problem);
             SetStatus(problem);

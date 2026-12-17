@@ -6,6 +6,7 @@
 static NSString *const MacroRepo = @"https://github.com/Fuzzy-Team/Fuzzy-Macro";
 static NSString *const MacroAPI = @"https://api.github.com/repos/Fuzzy-Team/Fuzzy-Macro";
 static NSString *const ReleasesAPI = @"https://api.github.com/repos/Fuzzy-Team/Fuzzy-Macro/releases?per_page=100";
+static NSString *const WarningsURL = @"https://raw.githubusercontent.com/Fuzzy-Team/Fuzzy-Macro-Launcher/main/compat.json";
 static NSString *const ManifestURL = @"https://raw.githubusercontent.com/Fuzzy-Team/Fuzzy-Macro-Launcher/main/runtimes.json";
 // The launcher's own releases are read from github.com, which has no hourly limit like the API does.
 static NSString *const LauncherLatestPage = @"https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/latest";
@@ -44,12 +45,6 @@ NSComparisonResult FMCompareVersions(NSString *a, NSString *b) {
     if (!la.length) return NSOrderedDescending;
     if (!lb.length) return NSOrderedAscending;
     return [la compare:lb];
-}
-
-BOOL FMInputBlocked(NSString *version) {
-    NSOperatingSystemVersion os = [NSProcessInfo processInfo].operatingSystemVersion;
-    BOOL affected = os.majorVersion > 27 || (os.majorVersion == 27 && os.minorVersion >= 3);
-    return affected && version && FMCompareVersions(version, @"1.4.1a") == NSOrderedAscending;
 }
 
 #pragma mark - Network
@@ -285,6 +280,7 @@ static NSString *FMCommitNote(FMInstance *instance) {
         if ([schedule[@"start"] isKindOfClass:[NSString class]] && [schedule[@"stop"] isKindOfClass:[NSString class]]) {
             _scheduleStart = schedule[@"start"];
             _scheduleStop = schedule[@"stop"];
+            _scheduleUpdate = [schedule[@"update"] isEqual:@YES];
         }
     }
     return self;
@@ -314,8 +310,38 @@ static NSString *FMCommitNote(FMInstance *instance) {
     NSMutableDictionary *info = [@{@"name": self.name} mutableCopy];
     if (self.externalPath) info[@"macro"] = self.externalPath;
     if (self.beta) info[@"beta"] = @YES;
-    if (self.scheduleStart && self.scheduleStop) info[@"schedule"] = @{@"start": self.scheduleStart, @"stop": self.scheduleStop};
+    if (self.scheduleStart && self.scheduleStop) {
+        NSMutableDictionary *schedule = [@{@"start": self.scheduleStart, @"stop": self.scheduleStop} mutableCopy];
+        if (self.scheduleUpdate) schedule[@"update"] = @YES;
+        info[@"schedule"] = schedule;
+    }
     FMWriteJSON(info, [self.path stringByAppendingPathComponent:@"instance.json"]);
+}
+
+// The last 50 runs are kept. A run is written when it starts and finished when it ends.
+- (NSString *)historyPath { return [self.path stringByAppendingPathComponent:@"history.json"]; }
+
+- (NSArray<NSDictionary *> *)runs {
+    id list = FMReadJSON([self historyPath]);
+    return [list isKindOfClass:[NSArray class]] ? list : @[];
+}
+
+- (void)beginRun:(NSString *)reason {
+    NSMutableArray *runs = [[self runs] mutableCopy];
+    [runs addObject:@{@"start": @((long long)[[NSDate date] timeIntervalSince1970]), @"version": self.version ?: @"",
+                      @"reason": reason ?: @"you"}];
+    if (runs.count > 50) [runs removeObjectsInRange:NSMakeRange(0, runs.count - 50)];
+    FMWriteJSON(runs, [self historyPath]);
+}
+
+- (void)endRun:(NSString *)result {
+    NSMutableArray *runs = [[self runs] mutableCopy];
+    NSMutableDictionary *last = [runs.lastObject mutableCopy];
+    if (!last || last[@"end"]) return;
+    last[@"end"] = @((long long)[[NSDate date] timeIntervalSince1970]);
+    last[@"result"] = result;
+    runs[runs.count - 1] = last;
+    FMWriteJSON(runs, [self historyPath]);
 }
 @end
 
@@ -985,10 +1011,8 @@ static NSArray<NSString *> *FMProfileNames(NSString *root) {
     add(@"Fuzzy Macro files", version != nil, version ? [@"Version " stringByAppendingString:version]
                                                       : @"The files are missing. Change Version or Repair Install puts them back.");
     add(@"This Mac", self.platform != nil, self.platform ? @"Fuzzy Macro can run here." : self.unsupportedReason);
-    if (FMInputBlocked(version)) {
-        add(@"Keys and clicks", NO, [NSString stringWithFormat:@"Version %@ can't press keys or click on this macOS. "
-                                     "Change Version to 1.4.1 or newer.", version]);
-    }
+    NSDictionary *warning = [self warningForVersion:version];
+    if (warning) add(warning[@"name"], NO, warning[@"health"]);
 
     if (![fm attributesOfItemAtPath:self.environmentPath error:nil]) {
         add(@"Python environment", YES, @"Not installed yet. It downloads the first time you launch.");
@@ -1030,6 +1054,110 @@ static NSArray<NSString *> *FMProfileNames(NSString *root) {
     add(@"Disk space", gigabytes >= 1, [NSString stringWithFormat:@"%.1f GB free%@", gigabytes,
                                         gigabytes >= 1 ? @"" : @". Free some space so updates can install."]);
     return checks;
+}
+
+#pragma mark Warnings and reports
+
+static NSString *FMFill(NSString *text, NSString *version) {
+    return [text stringByReplacingOccurrencesOfString:@"{version}" withString:version ?: @""];
+}
+
+// "27.3" is 27.3.0, so the versions compare the way FMCompareVersions expects.
+static NSString *FMFullVersion(NSString *version) {
+    NSUInteger dots = [version componentsSeparatedByString:@"."].count - 1;
+    return dots == 1 ? [version stringByAppendingString:@".0"] : version;
+}
+
+// Whether value is from or after the range's "from" and before its "before". Either can be left out.
+static BOOL FMInRange(NSString *value, NSDictionary *range, NSString *(^normalize)(NSString *)) {
+    if (![range isKindOfClass:[NSDictionary class]]) return YES;
+    NSString *from = range[@"from"], *before = range[@"before"];
+    if ([from isKindOfClass:[NSString class]] && FMCompareVersions(value, normalize(from)) == NSOrderedAscending) return NO;
+    if ([before isKindOfClass:[NSString class]] && FMCompareVersions(value, normalize(before)) != NSOrderedAscending) return NO;
+    return YES;
+}
+
+- (NSString *)warningsCache { return [self.root stringByAppendingPathComponent:@"compat.json"]; }
+
+// The list from the last time GitHub answered, or the one inside the app.
+- (NSArray *)warningList {
+    for (NSString *path in @[[self warningsCache], [[NSBundle mainBundle] pathForResource:@"compat" ofType:@"json"] ?: @""]) {
+        NSDictionary *file = FMReadJSON(path);
+        if ([file isKindOfClass:[NSDictionary class]] && [file[@"macos"] isKindOfClass:[NSArray class]]) return file[@"macos"];
+    }
+    return @[];
+}
+
+- (void)refreshWarnings {
+    NSData *data = FMGet(WarningsURL, nil);
+    NSDictionary *file = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if ([file isKindOfClass:[NSDictionary class]] && [file[@"macos"] isKindOfClass:[NSArray class]]) [data writeToFile:[self warningsCache] atomically:YES];
+}
+
+- (NSDictionary *)warningForVersion:(NSString *)version {
+    if (!version) return nil;
+    NSOperatingSystemVersion os = [NSProcessInfo processInfo].operatingSystemVersion;
+    NSString *system = [NSString stringWithFormat:@"%ld.%ld.%ld", (long)os.majorVersion, (long)os.minorVersion, (long)os.patchVersion];
+    for (NSDictionary *entry in [self warningList]) {
+        if (![entry isKindOfClass:[NSDictionary class]]) continue;
+        if (![entry[@"name"] isKindOfClass:[NSString class]] || ![entry[@"title"] isKindOfClass:[NSString class]]
+            || ![entry[@"message"] isKindOfClass:[NSString class]] || ![entry[@"health"] isKindOfClass:[NSString class]]) continue;
+        if (!FMInRange(system, entry[@"os"], ^NSString *(NSString *v) { return FMFullVersion(v); })) continue;
+        if (!FMInRange(version, entry[@"versions"], ^NSString *(NSString *v) { return v; })) continue;
+        return @{@"name": entry[@"name"], @"title": entry[@"title"], @"message": FMFill(entry[@"message"], version),
+                 @"health": FMFill(entry[@"health"], version)};
+    }
+    return nil;
+}
+
+static NSString *FMDuration(NSTimeInterval seconds) {
+    long total = (long)seconds, hours = total / 3600, minutes = total % 3600 / 60;
+    if (hours) return [NSString stringWithFormat:@"%ldh %ldm", hours, minutes];
+    if (minutes) return [NSString stringWithFormat:@"%ldm", minutes];
+    return [NSString stringWithFormat:@"%lds", total];
+}
+
+NSArray<NSString *> *FMRunLines(NSDictionary *run, BOOL runningNow) {
+    NSDate *start = [NSDate dateWithTimeIntervalSince1970:[run[@"start"] doubleValue]];
+    NSDateFormatter *format = [NSDateFormatter new];
+    [format setLocalizedDateFormatFromTemplate:@"MMMdjmm"];
+    NSMutableArray *head = [NSMutableArray arrayWithObject:[format stringFromDate:start]];
+    NSString *result = run[@"result"];
+    if (run[@"end"]) [head addObject:FMDuration([run[@"end"] doubleValue] - [run[@"start"] doubleValue])];
+    else if (runningNow) [head addObject:FMDuration(-start.timeIntervalSinceNow)];
+    if ([run[@"version"] length]) [head addObject:run[@"version"]];
+    NSDictionary *started = @{@"schedule": @"Started by the schedule", @"restart": @"Started again after an error",
+                              @"link": @"Started from a link"};
+    NSDictionary *ended = @{@"closed": @"Closed", @"schedule": @"Closed on schedule", @"error": @"Stopped with an error",
+                            @"exited": @"Ended on its own"};
+    NSString *how = ended[result] ?: runningNow ? @"Running now" : @"The launcher closed while it ran";
+    return @[[head componentsJoinedByString:@"  ·  "], [NSString stringWithFormat:@"%@. %@.", started[run[@"reason"]] ?: @"Started by you", how]];
+}
+
+- (NSString *)reportFor:(FMInstance *)instance checks:(NSArray<NSDictionary *> *)checks running:(BOOL)running {
+    NSOperatingSystemVersion os = [NSProcessInfo processInfo].operatingSystemVersion;
+    NSMutableArray *lines = [NSMutableArray array];
+    [lines addObject:[@"Fuzzy Macro Launcher " stringByAppendingString:self.launcherVersion]];
+    [lines addObject:[NSString stringWithFormat:@"macOS %ld.%ld.%ld, %@", (long)os.majorVersion, (long)os.minorVersion,
+                      (long)os.patchVersion, self.platform ?: @"not supported"]];
+    NSString *commit = instance.commit;
+    [lines addObject:[NSString stringWithFormat:@"Fuzzy Macro %@%@%@%@", instance.version ?: @"not installed",
+                      instance.beta ? @", betas on" : @"", commit ? [@", from commit " stringByAppendingString:[commit substringToIndex:MIN(7, commit.length)]] : @"",
+                      instance.externalPath ? @", a copy that was already on this Mac" : @""]];
+    [lines addObject:@""];
+    for (NSDictionary *check in checks) {
+        [lines addObject:[NSString stringWithFormat:@"%@  %@: %@", [check[@"ok"] boolValue] ? @"OK" : @"Problem", check[@"name"], check[@"detail"]]];
+    }
+    NSArray *runs = [instance.runs subarrayWithRange:NSMakeRange(instance.runs.count > 3 ? instance.runs.count - 3 : 0,
+                                                                  MIN(3, instance.runs.count))];
+    if (runs.count) {
+        [lines addObject:@""];
+        [lines addObject:@"Last runs"];
+        for (NSDictionary *run in [runs reverseObjectEnumerator]) {
+            [lines addObject:[FMRunLines(run, running && run == runs.lastObject) componentsJoinedByString:@". "]];
+        }
+    }
+    return [lines componentsJoinedByString:@"\n"];
 }
 
 #pragma mark Launcher update

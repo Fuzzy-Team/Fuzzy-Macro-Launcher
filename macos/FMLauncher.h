@@ -17,6 +17,8 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 // A daily run: start and stop times like 23:00, or nil when the instance has no schedule. Saved with -save.
 @property (copy) NSString *scheduleStart;
 @property (copy) NSString *scheduleStop;
+// Whether a scheduled start installs the newest version first. Saved with -save.
+@property BOOL scheduleUpdate;
 // Read from the macro's files each time, since the macro can update itself. nil when missing.
 - (NSString *)version;
 // The full id of the commit the files came from when they were installed from a commit, and nil
@@ -24,6 +26,12 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 - (NSString *)commit;
 // Writes the name, folder and update channel to instance.json.
 - (void)save;
+// Each time the macro runs, oldest first, from history.json in the instance's folder. A run has start and end
+// as seconds since 1970, the version, why it started (you, schedule, restart, link) and how it ended (closed,
+// schedule, error, exited). A run without an end is running now, or the launcher closed while it ran.
+- (NSArray<NSDictionary *> *)runs;
+- (void)beginRun:(NSString *)reason;
+- (void)endRun:(NSString *)result;
 @end
 
 // A commit of the macro, as the version picker lists it.
@@ -150,9 +158,16 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 // one to the Trash first. addonPath is set when the version needs that folder on PYTHONPATH.
 - (NSString *)pythonFor:(FMInstance *)instance replaceEnvironment:(BOOL)replace addonPath:(NSString **)addonPath
                progress:(FMProgress)progress error:(NSError **)error;
+// Something known to stop a version of the macro from working on this Mac, from compat.json: title, message,
+// name and health. nil when there's nothing. refreshWarnings fetches the newest list, which the launcher
+// keeps for offline use. The app carries the list it was built with.
+- (NSDictionary *)warningForVersion:(NSString *)version;
+- (void)refreshWarnings;
+// What to paste into a support message: versions, this Mac, the health check and the last runs.
+- (NSString *)reportFor:(FMInstance *)instance checks:(NSArray<NSDictionary *> *)checks running:(BOOL)running;
 @end
 
 NSComparisonResult FMCompareVersions(NSString *a, NSString *b);
 
-// macOS 27.3 refuses the way Fuzzy Macro sent keys and clicks before 1.4.1a, so older versions can't play there.
-BOOL FMInputBlocked(NSString *version);
+// A run as two lines: when it ran, and how it started and ended.
+NSArray<NSString *> *FMRunLines(NSDictionary *run, BOOL runningNow);

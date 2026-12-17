@@ -23,6 +23,8 @@ rm "$OUT/x86_64" "$OUT/arm64"
 
 mkdir -p "$APP/Contents/Resources/Fonts"
 cp "$ROOT"/assets/fonts/*.ttf "$ROOT/assets/fonts/OFL.txt" "$APP/Contents/Resources/Fonts/"
+# The warnings the launcher starts with. It fetches the newest list from GitHub when it can.
+cp "$ROOT/compat.json" "$APP/Contents/Resources/compat.json"
 
 ICONSET="$OUT/AppIcon.iconset"
 mkdir -p "$ICONSET"
