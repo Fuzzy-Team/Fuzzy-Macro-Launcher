@@ -403,7 +403,7 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     FMButton *open = [[FMButton alloc] initWithTitle:@"Dashboard" style:FMButtonQuiet target:self action:@selector(openRemoteDashboard:)];
     FMButton *save = [[FMButton alloc] initWithTitle:@"Save access" style:FMButtonPrimary target:self action:@selector(saveRemote:)];
     NSMutableArray *boxes = [NSMutableArray array];
-    for (NSString *title in @[@"Allow remote controls", @"Show live stream to owner", @"Share interactive reports", @"Show recent Macro logs to owner", @"Let viewers read shared reports"]) {
+    for (NSString *title in @[@"Allow remote controls", @"Show live stream to owner", @"Share interactive reports", @"Show recent Macro logs to owner", @"Let viewers read shared reports", @"Allow full Macro settings from the dashboard"]) {
         NSButton *box = [NSButton checkboxWithTitle:title target:nil action:nil];
         [boxes addObject:box];
     }
@@ -417,7 +417,7 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     NSStackView *stack = [NSStackView stackViewWithViews:@[_remoteTitle,
         boxes[0], boxes[1], boxes[2], boxes[3],
         FMLabel(@"Read-only viewers · up to five Discord IDs can see status", 13, @"Medium", FMText),
-        _viewerIDs, boxes[4], actions, _remoteNote]];
+        _viewerIDs, boxes[4], boxes[5], actions, _remoteNote]];
     stack.orientation = NSUserInterfaceLayoutOrientationVertical;
     stack.alignment = NSLayoutAttributeLeading;
     stack.spacing = 12;
@@ -1434,7 +1434,7 @@ static BOOL FMIsCommitHash(NSString *text) {
 }
 
 - (NSArray *)remoteKeys {
-    return @[@"controls", @"stream", @"reports", @"activity", @"shareReports"];
+    return @[@"controls", @"stream", @"reports", @"activity", @"shareReports", @"fullConfig"];
 }
 
 - (NSString *)remoteAccessPath {

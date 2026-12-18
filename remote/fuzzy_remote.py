@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 
 SERVICE = "Fuzzy Remote"
-USER_AGENT = "Fuzzy-Remote-Launcher/0.7.6"
+USER_AGENT = "Fuzzy-Remote-Launcher/0.7.7"
 API = "https://api.fuzzymacro.com"
 LOCAL = "http://127.0.0.1:8787"
 STATES = {0: "stopping", 1: "starting", 2: "running", 3: "ready",
@@ -245,6 +245,166 @@ def configure(gui, manager, msg, instance, primary, seen):
     return saved
 
 
+MIRROR_READ = frozenset("""
+getRunState getRecentLogs getMacroVersion getQuestObjectiveTypes getQuestGatherDefaults getPatterns
+getDefaultPatterns getManualPlanterData getAutoPlanterData getPlanterDropPlanters getModelStatus
+getModelDownloadProgress getModelDownloadStatus usesLegacyDiscordBot getAutoUpdateCheckDisabled
+getSystemFonts loadFuzzyAITokenRanking exportFieldSettings exportPlanterSettings getTadAltStatus
+getVicHopStats loadFields loadGatherEntry loadSettings loadAllSettings listProfiles getCurrentProfile
+getAutoClickerStatus getAutoGiftedBasicBeeStatus getSsaRollerStatus getMutationRollingStatus
+getHotbarBuffStatus isAnyToolRunning getAlarmStatus getMiniStatus getNightHopStatus
+""".split())
+MIRROR_WRITE = frozenset("""
+saveProfileSetting saveDictProfileSettings saveGeneralSetting saveField saveGatherEntry
+setGatherEntryField saveFuzzyAITokenRanking resetFieldToDefault resetTaskPrioritiesToDefault
+importFieldSettings importPlanterSettings clearManualPlanters clearAutoPlanters setAutoPlanterGather
+resetManualPlanterTimer resetAutoPlanterTimer clearBlender moveBlenderSlots clearAFB switchProfile
+createProfile duplicateProfile applyMacroProfileChange
+""".split())
+MIRROR_CONTROL = frozenset(("start", "stop", "pause", "resume"))
+MIRROR_PUSH = frozenset(("log", "loadTasks", "updateMacroMode", "toggleStartStop", "loadInputs",
+                         "refreshCurrentTabContent"))
+MIRROR_NAMES = {"switchProfile": (0,), "createProfile": (0,), "duplicateProfile": (0, 1)}
+MIRROR_SECRET = None
+MIRROR_EVENTS = deque(maxlen=200)
+MIRROR_SEEN = [0.0, False]
+
+
+def sensitive(key, value=None):
+    import re
+    global MIRROR_SECRET
+    if MIRROR_SECRET is None:
+        MIRROR_SECRET = re.compile(r"webhook|discord|private_server|bot_token|password|secret|api_key|_link$|_url$",
+                                   re.I)
+    manager = sys.modules.get("modules.misc.settingsManager")
+    try:
+        if manager and manager.isSensitiveSetting(key, value):
+            return True
+    except Exception:
+        pass
+    return bool(MIRROR_SECRET.search(str(key)))
+
+
+def scrub(value, depth=0):
+    if depth > 16:
+        raise ValueError("Too deep")
+    if isinstance(value, dict):
+        return {str(k): scrub(v, depth + 1) for k, v in value.items() if not sensitive(k, v)}
+    if isinstance(value, (list, tuple)):
+        return [scrub(v, depth + 1) for v in value]
+    if isinstance(value, float) and value != value:
+        return None
+    return value
+
+
+def clean_args(value, depth=0):
+    """Reject secrets and anything that is not plain JSON."""
+    if depth > 16:
+        raise ValueError("Too deep")
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str) or sensitive(key, item):
+                raise ValueError("Unsupported setting")
+            clean_args(item, depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            clean_args(item, depth + 1)
+    elif isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ValueError("Invalid number")
+    elif value is not None and not isinstance(value, (str, int, bool)):
+        raise ValueError("Unsupported value")
+
+
+def safe_profile(name):
+    return (isinstance(name, str) and 0 < len(name) <= 128 and name == name.strip() and name.isprintable()
+            and not name.startswith(".") and "/" not in name and "\\" not in name)
+
+
+def mirror_ready():
+    eel = sys.modules.get("eel")
+    manager = sys.modules.get("modules.misc.settingsManager")
+    return bool(eel and isinstance(getattr(eel, "_exposed_functions", None), dict) and manager and
+                hasattr(manager, "isSensitiveSetting"))
+
+
+def tee_events(gui):
+    eel = sys.modules.get("eel")
+    send = getattr(eel, "_repeated_send", None)
+    if send is None or getattr(send, "fuzzy_remote", False):
+        return
+
+    def tee(ws, msg):
+        try:
+            if MIRROR_SEEN[1] and time.monotonic() - MIRROR_SEEN[0] < 60:
+                data = json.loads(msg) if isinstance(msg, str) else msg
+                if isinstance(data, dict) and data.get("name") in MIRROR_PUSH:
+                    MIRROR_EVENTS.append({"name": data["name"], "args": scrub(data.get("args", []))})
+        except Exception:
+            pass
+        return send(ws, msg)
+    tee.fuzzy_remote = True
+    eel._repeated_send = tee
+
+
+def mirror(gui, msg, instance, primary, seen):
+    token = msg["mirror"]
+    policy = access(instance)
+    now = time.time() * 1000
+    if (not primary or msg.get("profile") != primary or token in seen or not mirror_ready() or
+            not policy["controls"] or not policy["fullConfig"] or not now < msg["expires"] <= now + 15000):
+        return {"error": "denied"}
+    seen.append(token)
+    calls = msg.get("calls")
+    if not isinstance(calls, list) or len(calls) > 16:
+        return {"error": "denied"}
+    tee_events(gui)
+    MIRROR_SEEN[0], MIRROR_SEEN[1] = time.monotonic(), True
+    eel = sys.modules["eel"]
+    results = []
+    wrote = False
+    for call in calls:
+        try:
+            fn, args = call["fn"], call["args"]
+            if not isinstance(fn, str) or not isinstance(args, list) or len(args) > 8:
+                raise ValueError("denied")
+            clean_args(args)
+            if fn in MIRROR_WRITE:
+                if not config_ready(gui):
+                    results.append({"error": "busy"})
+                    continue
+                if not all(i >= len(args) or safe_profile(args[i]) for i in MIRROR_NAMES.get(fn, ())):
+                    raise ValueError("denied")
+                if fn in ("saveProfileSetting", "saveGeneralSetting") and (
+                        len(args) != 2 or not isinstance(args[0], str) or sensitive(args[0], args[1])):
+                    raise ValueError("denied")
+                if fn == "applyMacroProfileChange" and (
+                        len(args) != 3 or args[0] not in ("profile", "general") or not isinstance(args[1], str) or
+                        sensitive(args[1], args[2])):
+                    raise ValueError("denied")
+            elif fn in MIRROR_CONTROL:
+                if time.time() * 1000 >= msg["expires"] or not access(instance)["controls"]:
+                    raise ValueError("denied")
+            elif fn not in MIRROR_READ:
+                raise ValueError("denied")
+            function = eel._exposed_functions.get(fn)
+            if not callable(function):
+                raise ValueError("missing")
+            value = scrub(function(*args))
+            json.dumps(value, allow_nan=False)
+            wrote = wrote or fn in MIRROR_WRITE
+            results.append({"value": value})
+        except Exception:
+            results.append({"error": "denied"})
+    if wrote and hasattr(gui, "_eelLoop"):
+        gui._eelLoop.run_callback_threadsafe(gui.gevent.spawn, gui.updateGUI)
+    events = []
+    while MIRROR_EVENTS and len(events) < 100:
+        events.append(MIRROR_EVENTS.popleft())
+    return {"results": results, "events": events, "state": STATES.get(gui.run.value, "unknown"),
+            "editable": config_ready(gui)}
+
+
 def execute(gui, msg, seen):
     request = msg["request"]
     now = time.time() * 1000
@@ -294,7 +454,8 @@ def stream_url():
 
 def access(instance):
     import re
-    defaults = dict(controls=True, stream=True, reports=True, activity=False, shareReports=False, viewers=[])
+    defaults = dict(controls=True, stream=True, reports=True, activity=False, shareReports=False, fullConfig=False,
+                    viewers=[])
     if not instance:
         return defaults
     try:
@@ -306,7 +467,8 @@ def access(instance):
     except FileNotFoundError:
         return defaults
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        return dict(controls=False, stream=False, reports=False, activity=False, shareReports=False, viewers=[])
+        return dict(controls=False, stream=False, reports=False, activity=False, shareReports=False, fullConfig=False,
+                    viewers=[])
 
 
 def recent_rows(gui):
@@ -429,7 +591,7 @@ def computer_info(instance):
 
 
 def metadata(gui=None):
-    info = {"launcher": "0.7.6", "platform": sys.platform, "update": True}
+    info = {"launcher": "0.7.7", "platform": sys.platform, "update": True}
     if gui:
         info.update(protocol=getattr(gui, "remoteProtocol", 1),
                     video=hasattr(gui, "remoteStreamControl"),
@@ -468,6 +630,7 @@ def serve(gui, sock, seen, instance=None, instances=None, primary=None):
     details["config"] = bool(primary and hasattr(gui, "isAnyToolRunning") and
                              all(hasattr(manager, key) for key in ("_getMacroProfileStore", "switchProfile",
                                                                    "listProfiles", "loadCurrentProfile", "getProfilesDir")))
+    details["mirror"] = bool(primary and details["config"] and mirror_ready())
     activity = {}
     checked = 0
     while time.monotonic() - received < 100:
@@ -526,6 +689,15 @@ def serve(gui, sock, seen, instance=None, instances=None, primary=None):
                     raise ValueError("Large configuration")
             except Exception:
                 reply = json.dumps({"config": msg["config"], "payload": {"error": "failed"}})
+            sock.send(reply)
+        elif "mirror" in msg:
+            try:
+                payload = mirror(gui, msg, instance, primary, seen) if details["mirror"] else {"error": "denied"}
+                reply = json.dumps({"mirror": msg["mirror"], "payload": payload}, allow_nan=False)
+                if len(reply) > 1500000:
+                    raise ValueError("Large reply")
+            except Exception:
+                reply = json.dumps({"mirror": msg["mirror"], "payload": {"error": "failed"}})
             sock.send(reply)
         elif "report" in msg:
             sock.send(remote_reply(gui, msg, access(instance)))

@@ -35,7 +35,7 @@ namespace FuzzyMacroLauncher
         readonly FlowLayoutPanel remotePage;
         readonly Label remoteTitle, remoteNote;
         readonly TextBox viewerIDs;
-        readonly string[] remoteKeys = { "controls", "stream", "reports", "activity", "shareReports" };
+        readonly string[] remoteKeys = { "controls", "stream", "reports", "activity", "shareReports", "fullConfig" };
         readonly List<CheckBox> permissions = new List<CheckBox>();
         readonly FlatButton play;
         readonly FlatButton updateButton, changeButton;
@@ -358,7 +358,7 @@ namespace FuzzyMacroLauncher
             remotePage.Controls.Add(remoteTitle);
                         viewerIDs = new TextBox { Width = 450 };
             foreach (string caption in new[] { "Allow remote controls", "Show live stream to owner", "Share interactive reports",
-                "Show recent Macro logs to owner", "Let viewers read shared reports" })
+                "Show recent Macro logs to owner", "Let viewers read shared reports", "Allow full Macro settings from the dashboard" })
             {
                 if (permissions.Count == 4)
                 {
@@ -1883,7 +1883,7 @@ namespace FuzzyMacroLauncher
                 var data = File.Exists(AccessPath) ? new System.Web.Script.Serialization.JavaScriptSerializer()
                     .Deserialize<Dictionary<string, object>>(File.ReadAllText(AccessPath)) : null;
                 for (int i = 0; i < permissions.Count; i++)
-                    permissions[i].Checked = data == null ? i < 3 : object.Equals(data[remoteKeys[i]], true);
+                    permissions[i].Checked = data == null ? i < 3 : data.ContainsKey(remoteKeys[i]) && object.Equals(data[remoteKeys[i]], true);
                 viewerIDs.Text = data == null ? "" : string.Join(", ", ((System.Collections.IEnumerable)data["viewers"]).Cast<string>());
             }
             catch (Exception)
