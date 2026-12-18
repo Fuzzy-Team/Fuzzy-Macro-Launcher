@@ -205,6 +205,7 @@ namespace FuzzyMacroLauncher
             AddMenuItem("Health Check…", HealthCheck, false);
             AddMenuItem("Run History…", RunHistory, false);
             AddMenuItem("Schedule…", ScheduleInstance, false);
+            AddMenuItem("Pair Remote…", PairRemote, true);
             AddMenuItem("Copy Start Link", CopyStartLink, false);
             instanceMenu.Items.Add(new ToolStripSeparator());
             AddMenuItem("Change Version…", () => ChangeVersion(false), true);
@@ -1736,6 +1737,73 @@ namespace FuzzyMacroLauncher
                     SetStatus("Saved the debug folder.");
                 });
             }
+        }
+
+        void PairRemote()
+        {
+            var instance = Selected;
+            string payload;
+            using (var dialog = new Form
+            {
+                Text = "Pair Remote", Font = Font, FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false,
+                StartPosition = FormStartPosition.CenterParent, AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(12)
+            })
+            {
+                var layout = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
+                layout.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(360, 0),
+                    Text = "Sign in and choose Pair device. Only use a code from your own dashboard. Pairing replaces this instance’s previous key." });
+                var open = new FlatButton("Open Dashboard", ButtonKind.Quiet) { Size = new Size(180, 38) };
+                open.Click += (sender, e) => Process.Start("https://dashboard.fuzzymacro.com/");
+                layout.Controls.Add(open);
+                var name = new TextBox { Width = 360, Text = instance.Name };
+                var code = new TextBox { Width = 360, UseSystemPasswordChar = true };
+                layout.Controls.Add(new Label { AutoSize = true, Text = "Device name" });
+                layout.Controls.Add(name);
+                layout.Controls.Add(new Label { AutoSize = true, Text = "Pairing code" });
+                layout.Controls.Add(code);
+                var pair = new FlatButton("Pair", ButtonKind.Primary) { DialogResult = DialogResult.OK, Size = new Size(110, 38) };
+                var cancel = new FlatButton("Cancel", ButtonKind.Quiet) { DialogResult = DialogResult.Cancel, Size = new Size(110, 38) };
+                var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Width = 360 };
+                buttons.Controls.Add(cancel);
+                buttons.Controls.Add(pair);
+                layout.Controls.Add(buttons);
+                dialog.Controls.Add(layout);
+                dialog.AcceptButton = pair;
+                dialog.CancelButton = cancel;
+                dialog.Shown += (sender, e) => code.Focus();
+                Theme.Dress(dialog);
+                while (true)
+                {
+                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                    if (name.Text.Trim().Length > 0 && name.Text.Trim().Length <= 48 && code.Text.Trim().Length == 32) break;
+                    MessageBox.Show(this, "Enter a device name up to 48 characters and a 32-character pairing code.", "Pair Remote");
+                }
+                payload = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new { name = name.Text.Trim(), code = code.Text.Trim() });
+            }
+            Work(report =>
+            {
+                string addon;
+                var python = launcher.PythonFor(instance, false, report, out addon);
+                report(-1, "Pairing Remote…");
+                var info = new ProcessStartInfo(python, "-I -m fuzzy_remote --launcher-pair \"" + instance.Path + "\"")
+                {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true
+                };
+                using (var process = Process.Start(info))
+                {
+                    var data = Encoding.UTF8.GetBytes(payload);
+                    process.StandardInput.BaseStream.Write(data, 0, data.Length);
+                    process.StandardInput.Close();
+                    var message = process.StandardOutput.ReadToEnd().Trim();
+                    process.WaitForExit();
+                    if (process.ExitCode != 0) throw new LauncherException(message.Length > 0 ? message : "Could not pair Remote. Check Credential Manager access and try again.");
+                }
+            }, ok =>
+            {
+                if (ok) SetStatus("Remote paired. Launch this instance to connect.");
+            });
         }
 
         void RenameInstance()

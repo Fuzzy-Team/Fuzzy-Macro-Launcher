@@ -28,16 +28,6 @@ Pushing a `v*` tag builds both apps and publishes them as a release.
 
 The app includes the Fuzzy Remote bridge on macOS and Windows. Launch prepares it automatically in the selected Python environment, including after Repair Environment. The first launch needs internet access to download missing cryptography, WebSocket and secure credential storage libraries. Later launches work offline once those libraries are installed. If setup fails, Launch reports an error and can be retried.
 
-To pair an instance, sign in at https://dashboard.fuzzymacro.com and select Pair device. On macOS, run the following command, replacing the path with the Launcher instance folder.
+Close the Macro instance, select it in Launcher and choose **More → Pair Remote…**. Click **Open Dashboard**, sign in with Discord and choose **Pair device**. Paste the five-minute code into Launcher, check the device name and click **Pair**. Launch the instance to connect.
 
-```sh
-~/fuzzy-macro-env/bin/python -s -m fuzzy_remote "/path/to/instance"
-```
-
-On Windows, use PowerShell.
-
-```powershell
-& "$HOME\fuzzy-macro-env\Scripts\python.exe" -s -m fuzzy_remote "C:\path\to\instance"
-```
-
-Enter a device name and the one-time code when prompted, then relaunch the instance. Keys stay in macOS Keychain or Windows Credential Manager. Remote controls operate an open Macro instance. Use Revoke on the dashboard to disconnect it.
+Only use codes from your own dashboard. Pairing replaces the key for this instance in Keychain or Credential Manager. Revoke any previous registration on the dashboard to remove it from your device list.

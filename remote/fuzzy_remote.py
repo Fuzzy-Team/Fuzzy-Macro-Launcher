@@ -11,6 +11,7 @@ import ssl
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 
 SERVICE = "Fuzzy Remote"
@@ -139,14 +140,46 @@ def attach():
         threading.Thread(target=worker, args=(path,), daemon=True, name="fuzzy-remote").start()
 
 
+def launcher_pair(instance):
+    try:
+        data = json.loads(sys.stdin.buffer.read(4096).decode("utf-8"))
+        name, code = data["name"].strip(), data["code"].strip()
+        if not name or len(name) > 48 or len(code) != 32 or any(c not in "0123456789abcdef" for c in code):
+            return "Enter a device name and the 32-character code from Pair device."
+        store = vault()
+        slot = account(instance / "run_state")
+        record = pair(API, code, name)
+    except urllib.error.HTTPError as error:
+        if error.code == 409:
+            return "Device limit reached. Revoke an unused device and get a new code."
+        if error.code == 429:
+            return "Too many attempts. Wait a minute and get a new code."
+        if error.code == 503:
+            return "Remote access is disabled."
+        return "Pairing failed. Get a new code from your own dashboard and try again."
+    except (OSError, ValueError, KeyError):
+        return "Could not reach Fuzzy Remote. Check your connection and try again."
+    try:
+        store.set_password(SERVICE, slot, json.dumps(record))
+    except Exception:
+        return "Could not save the key. Revoke the new device on the dashboard and try again."
+    return None
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("instance", type=Path, help="Launcher instance folder containing run_state")
     parser.add_argument("--local", action="store_true")
+    parser.add_argument("--launcher-pair", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--forget", action="store_true")
     args = parser.parse_args()
     if not args.instance.is_dir():
         parser.error("Instance folder does not exist")
+    if args.launcher_pair:
+        error = launcher_pair(args.instance)
+        if error:
+            print(error)
+        sys.exit(1 if error else 0)
     store = vault()
     slot = account(args.instance / "run_state")
     if args.forget:

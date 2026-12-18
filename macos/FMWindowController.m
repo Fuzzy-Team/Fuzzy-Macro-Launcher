@@ -1338,6 +1338,76 @@ static BOOL FMIsCommitHash(NSString *text) {
     [[NSWorkspace sharedWorkspace] openFile:[self selected].macroPath];
 }
 
+- (void)openRemoteDashboard:(id)sender {
+    [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"https://dashboard.fuzzymacro.com/"]];
+}
+
+- (void)pairRemote:(id)sender {
+    FMInstance *instance = [self selected];
+    NSAlert *alert = FMAlert();
+    alert.messageText = @"Pair Remote";
+    alert.informativeText = @"Sign in and choose Pair device. Only use a code from your own dashboard. Pairing replaces this instance’s previous key.";
+    [alert addButtonWithTitle:@"Pair"];
+    [alert addButtonWithTitle:@"Cancel"];
+    NSView *form = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 350, 166)];
+    FMButton *open = [[FMButton alloc] initWithTitle:@"Open Dashboard" style:FMButtonQuiet target:self action:@selector(openRemoteDashboard:)];
+    open.frame = NSMakeRect(0, 130, 175, 36);
+    [form addSubview:open];
+    NSTextField *name = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 68, 350, 26)];
+    name.stringValue = instance.name;
+    NSSecureTextField *code = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 6, 350, 26)];
+    for (NSTextField *field in @[name, code]) {
+        NSString *title = field == name ? @"Device name" : @"Pairing code";
+        NSTextField *label = [NSTextField labelWithString:title];
+        label.frame = NSMakeRect(0, NSMaxY(field.frame) + 4, 350, 20);
+        [form addSubview:label];
+        field.accessibilityLabel = title;
+        [form addSubview:field];
+    }
+    alert.accessoryView = form;
+    [alert layout];
+    alert.window.initialFirstResponder = code;
+    NSCharacterSet *space = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    while ([alert runModal] == NSAlertFirstButtonReturn) {
+        NSString *device = [name.stringValue stringByTrimmingCharactersInSet:space];
+        NSString *token = [code.stringValue stringByTrimmingCharactersInSet:space];
+        if (!device.length || device.length > 48 || token.length != 32) {
+            alert.informativeText = @"Enter a device name up to 48 characters and a 32-character pairing code.";
+            continue;
+        }
+        NSData *input = [NSJSONSerialization dataWithJSONObject:@{@"name":device, @"code":token} options:0 error:nil];
+        [self work:^BOOL(FMProgress progress, NSError **error) {
+            NSString *python = [self->_launcher pythonFor:instance replaceEnvironment:NO addonPath:NULL progress:progress error:error];
+            if (!python) return NO;
+            progress(-1, @"Pairing Remote…");
+            NSTask *task = [NSTask new];
+            task.launchPath = python;
+            task.arguments = @[@"-I", @"-m", @"fuzzy_remote", @"--launcher-pair", instance.path];
+            NSPipe *request = [NSPipe pipe], *response = [NSPipe pipe];
+            task.standardInput = request;
+            task.standardOutput = response;
+            task.standardError = NSFileHandle.fileHandleWithNullDevice;
+            NSString *message = nil;
+            @try {
+                [task launch];
+                [request.fileHandleForWriting writeData:input];
+                [request.fileHandleForWriting closeFile];
+                NSData *result = [response.fileHandleForReading readDataToEndOfFile];
+                [task waitUntilExit];
+                if (task.terminationStatus == 0) return YES;
+                message = [[NSString alloc] initWithData:result encoding:NSUTF8StringEncoding];
+            } @catch (NSException *exception) {
+                [request.fileHandleForWriting closeFile];
+            }
+            if (error) *error = [NSError errorWithDomain:@"Remote" code:1 userInfo:@{NSLocalizedDescriptionKey:message.length ? message : @"Could not pair Remote. Check Keychain access and try again."}];
+            return NO;
+        } done:^(BOOL ok) {
+            if (ok) [self setStatus:@"Remote paired. Launch this instance to connect."];
+        }];
+        return;
+    }
+}
+
 - (void)rename:(id)sender {
     FMInstance *instance = [self selected];
     NSAlert *alert = FMAlert();
@@ -1668,7 +1738,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     if (action == @selector(openFolder:) || action == @selector(healthCheck:) || action == @selector(runHistory:) || action == @selector(schedule:) ||
         action == @selector(copyStartLink:) || action == @selector(backUp:)) return ready;
     // The rest change the instance, so they wait for its macro to close.
-    if (action == @selector(duplicate:) || action == @selector(changeVersion:) || action == @selector(updateFromCommit:) ||
+    if (action == @selector(pairRemote:) || action == @selector(duplicate:) || action == @selector(changeVersion:) || action == @selector(updateFromCommit:) ||
         action == @selector(goBack:) || action == @selector(repair:) || action == @selector(rename:) || action == @selector(delete:)) return ready && ![self selectedRuns];
     return YES;
 }
@@ -1694,6 +1764,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     add(@"Health Check…", @selector(healthCheck:));
     add(@"Run History…", @selector(runHistory:));
     add(@"Schedule…", @selector(schedule:));
+    add(@"Pair Remote…", @selector(pairRemote:));
     add(@"Copy Start Link", @selector(copyStartLink:));
     [menu addItem:[NSMenuItem separatorItem]];
     add(@"Change Version…", @selector(changeVersion:));
