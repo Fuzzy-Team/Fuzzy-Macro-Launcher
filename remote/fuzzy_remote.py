@@ -116,6 +116,39 @@ def stream_url():
         pass
 
 
+def access(instance):
+    import re
+    defaults = dict(controls=True, stream=True, reports=True, activity=False, shareReports=False, viewers=[])
+    if not instance:
+        return defaults
+    try:
+        data = json.loads((instance / "remote-access.json").read_text(encoding="utf-8-sig"))
+        viewers = data["viewers"]
+        if not isinstance(viewers, list) or len(viewers) > 5 or not all(re.fullmatch(r"[0-9]{15,22}", v) for v in viewers):
+            raise ValueError()
+        return dict({k: data.get(k) is True for k in defaults if k != "viewers"}, viewers=viewers)
+    except FileNotFoundError:
+        return defaults
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return dict(controls=False, stream=False, reports=False, activity=False, shareReports=False, viewers=[])
+
+
+def remote_reply(gui, msg, policy):
+    if msg.get("path") == "activity":
+        if policy["activity"] and not msg.get("viewer"):
+            import re
+            def clean(value):
+                return re.sub(r"(?i)https?://\S+|[A-Za-z0-9_.-]{32,}", "[hidden]", str(value))[:240]
+            logs = getattr(gui, "getRecentLogs", lambda: [])()
+            rows = [{key: clean(row.get(key, "")) for key in ("title", "desc", "time", "color")}
+                    for row in logs[-20:] if isinstance(row, dict)]
+            return json.dumps({"report": msg["report"], "payload": rows})
+    elif policy["reports"] and (not msg.get("viewer") or
+            (policy["shareReports"] and msg["viewer"] in policy["viewers"])):
+        return report_reply(msg)
+    return json.dumps({"report": msg["report"], "payload": None})
+
+
 def report_reply(msg):
     import re
     reply = {"report": msg["report"], "payload": None}
@@ -166,14 +199,17 @@ def serve(gui, sock, seen, instance=None):
     info = computer_info(instance)
     import websocket
     sock.settimeout(1)
+    last_policy = None
     previous = None
     sent = 0
     received = time.monotonic()
     result = {}
     while time.monotonic() - received < 65:
         state = STATES.get(gui.run.value, "unknown")
-        if result or previous != state or time.monotonic() - sent >= 25:
-            frame = dict(state=state, stream=stream_url(), **result)
+        policy = access(instance)
+        if result or policy != last_policy or previous != state or time.monotonic() - sent >= 25:
+            last_policy = policy
+            frame = dict(state=state, policy=policy, stream=stream_url() if policy["stream"] else None, **result)
             if previous is None and len(json.dumps(dict(frame, **info))) <= 512:
                 frame.update(info)
             sock.send(json.dumps(frame))
@@ -187,9 +223,11 @@ def serve(gui, sock, seen, instance=None):
         received = time.monotonic()
         msg = json.loads(data)
         if "report" in msg:
-            sock.send(report_reply(msg))
+            sock.send(remote_reply(gui, msg, access(instance)))
         elif "request" in msg:
-            result = dict(request=msg["request"], ok=execute(gui, msg, seen))
+            policy = access(instance)
+            allowed = policy["controls"] and (policy["stream"] or not msg["action"].startswith("stream-"))
+            result = dict(request=msg["request"], ok=allowed and execute(gui, msg, seen))
 
 
 def worker(path):
@@ -258,9 +296,12 @@ def monitor_instance(instance, parent):
             try:
                 sock.settimeout(2)
                 sent = 0
+                last_policy = None
                 while alive(parent):
-                    if time.monotonic() - sent > 25:
-                        sock.send(json.dumps(dict(state="closed", **(computer_info(instance) if not sent else {}))))
+                    policy = access(instance)
+                    if last_policy != policy or time.monotonic() - sent > 25:
+                        last_policy = policy
+                        sock.send(json.dumps(dict(state="closed", policy=policy, **(computer_info(instance) if not sent else {}))))
                         sent = time.monotonic()
                     try:
                         data = sock.recv()
@@ -272,7 +313,7 @@ def monitor_instance(instance, parent):
                     if "request" not in msg:
                         continue
                     now = time.time() * 1000
-                    ok = (msg.get("action") == "launch" and msg["request"] not in seen
+                    ok = (access(instance)["controls"] and msg.get("action") == "launch" and msg["request"] not in seen
                           and now < msg.get("expires", 0) <= now + 30000)
                     if ok:
                         seen.append(msg["request"])
@@ -282,7 +323,7 @@ def monitor_instance(instance, parent):
                             subprocess.check_call(["/usr/bin/open", url])
                         else:
                             os.startfile(url)
-                    sock.send(json.dumps(dict(state="closed", request=msg["request"], ok=ok)))
+                    sock.send(json.dumps(dict(state="closed", policy=access(instance), request=msg["request"], ok=ok)))
                     if ok:
                         break
             finally:

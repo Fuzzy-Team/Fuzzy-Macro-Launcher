@@ -31,6 +31,13 @@ namespace FuzzyMacroLauncher
         // Profiles and how instances share them, over the instance's side of the window while it shows.
         readonly ProfilesPage profilesPage;
         readonly SettingsPage settingsPage;
+        readonly FlatButton remoteButton, pairButton;
+        readonly FlowLayoutPanel remotePage;
+        readonly Label remoteTitle, remoteNote;
+        readonly TextBox viewerIDs;
+        readonly ComboBox remoteChoice;
+        readonly string[] remoteKeys = { "controls", "stream", "reports", "activity", "shareReports" };
+        readonly List<CheckBox> permissions = new List<CheckBox>();
         readonly FlatButton play;
         readonly FlatButton updateButton, changeButton;
         readonly FlatButton moreButton;
@@ -175,6 +182,9 @@ namespace FuzzyMacroLauncher
             sidebar.Controls.Add(launcherHolder);
             sidebar.Controls.Add(profilesButton);
             sidebar.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 2 });
+            remoteButton = new FlatButton("Remote Access", ButtonKind.Nav) { Glyph = "\uE774", Dock = DockStyle.Bottom, Height = 36 };
+            remoteButton.Click += (s,e) => ShowRemote();
+            sidebar.Controls.Add(remoteButton);
             sidebar.Controls.Add(settingsButton);
             var addHolder = new Panel { Dock = DockStyle.Right, Width = 42 };
             addHolder.Controls.Add(addButton);
@@ -206,7 +216,7 @@ namespace FuzzyMacroLauncher
             AddMenuItem("Health Check…", HealthCheck, false);
             AddMenuItem("Run History…", RunHistory, false);
             AddMenuItem("Schedule…", ScheduleInstance, false);
-            AddMenuItem("Pair Remote…", PairRemote, true);
+
             AddMenuItem("Copy Start Link", CopyStartLink, false);
             instanceMenu.Items.Add(new ToolStripSeparator());
             AddMenuItem("Change Version…", () => ChangeVersion(false), true);
@@ -343,6 +353,38 @@ namespace FuzzyMacroLauncher
             Controls.Add(main);
             Controls.Add(profilesPage);
             Controls.Add(settingsPage);
+            remotePage = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, AutoScroll = true,
+                WrapContents = false, Padding = new Padding(34,36,24,20), BackColor = Theme.Background, ForeColor = Theme.Text, Visible = false };
+            remoteTitle = new Label { AutoSize = true, Font = Theme.Type("SemiBold", 18) };
+            remotePage.Controls.Add(remoteTitle);
+            remoteChoice = new ComboBox { Width = 320, DropDownStyle = ComboBoxStyle.DropDownList };
+            remoteChoice.SelectionChangeCommitted += (s,e) => list.SelectedIndex = remoteChoice.SelectedIndex;
+            remotePage.Controls.Add(remoteChoice);
+            viewerIDs = new TextBox { Width = 450 };
+            foreach (string caption in new[] { "Allow remote controls", "Show live stream to owner", "Share interactive reports",
+                "Show recent Macro logs to owner", "Let viewers read shared reports" })
+            {
+                if (permissions.Count == 4)
+                {
+                    remotePage.Controls.Add(new Label { Text = "Read-only viewers · up to five Discord IDs, separated by commas", AutoSize = true });
+                    remotePage.Controls.Add(viewerIDs);
+                }
+                var box = new CheckBox { Text = caption, AutoSize = true, Margin = new Padding(4,8,4,8) };
+                remotePage.Controls.Add(box);
+                permissions.Add(box);
+            }
+            var actions = new FlowLayoutPanel { Width = 455, Height = 48 };
+            var saveAccess = new FlatButton("Save access", ButtonKind.Primary) { Size = new Size(140,36) };
+            saveAccess.Click += (s,e) => SaveRemote();
+            pairButton = new FlatButton("Pair Remote", ButtonKind.Quiet) { Size = new Size(140,36) };
+            pairButton.Click += (s,e) => PairRemote();
+            var dashboard = new FlatButton("Dashboard", ButtonKind.Quiet) { Size = new Size(140,36) };
+            dashboard.Click += (s,e) => Process.Start("https://dashboard.fuzzymacro.com/");
+            actions.Controls.AddRange(new Control[] { saveAccess, pairButton, dashboard });
+            remotePage.Controls.Add(actions);
+            remoteNote = new Label { AutoSize = true, MaximumSize = new Size(455,0) };
+            remotePage.Controls.Add(remoteNote);
+            Controls.Add(remotePage);
             Controls.Add(divider);
             Controls.Add(sidebar);
             main.BringToFront();
@@ -526,6 +568,10 @@ namespace FuzzyMacroLauncher
             updateButton.Enabled = ready && !busy && !isRunning;
             addButton.Enabled = !busy;
             profilesButton.Selected = profilesPage.Visible;
+            remoteButton.Selected = remotePage.Visible;
+            remoteChoice.Enabled = !busy;
+            remoteButton.Enabled = instance != null && !busy;
+            pairButton.Enabled = instance != null && !busy && !SelectedRuns;
             settingsButton.Selected = settingsPage.Visible;
             profilesPage.Busy = settingsPage.Busy = busy;
             list.Enabled = !busy;
@@ -677,6 +723,7 @@ namespace FuzzyMacroLauncher
                 settings["selected"] = instance.Folder;
                 launcher.SaveSettings(settings);
             }
+            if (remotePage.Visible && instance != null) ShowRemote();
             RefreshView();
             PollLog();
         }
@@ -688,7 +735,7 @@ namespace FuzzyMacroLauncher
             if (e.Index < 0 || e.Index >= instances.Count) return;
             var instance = instances[e.Index];
             // While Profiles or Settings shows, its button in the sidebar has the tint instead.
-            bool selected = (e.State & DrawItemState.Selected) != 0 && !profilesPage.Visible && !settingsPage.Visible;
+            bool selected = (e.State & DrawItemState.Selected) != 0 && !remotePage.Visible && !profilesPage.Visible && !settingsPage.Visible;
             var version = instance.Version ?? "Files missing";
             if (running != null && runningFolder == instance.Folder) version += " · " + RunWord();
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -1492,6 +1539,7 @@ namespace FuzzyMacroLauncher
                 profilesPage.Note = null;
                 profilesPage.Reload();
             }
+            remotePage.Visible = false;
             profilesPage.BringToFront();
             profilesPage.Visible = true;
             settingsPage.Visible = false;
@@ -1501,6 +1549,7 @@ namespace FuzzyMacroLauncher
         void ShowSettings()
         {
             settingsPage.Reload();
+            remotePage.Visible = false;
             settingsPage.BringToFront();
             settingsPage.Visible = true;
             profilesPage.Visible = false;
@@ -1510,8 +1559,8 @@ namespace FuzzyMacroLauncher
         // Back to the selected instance from Profiles or Settings.
         void ShowInstances()
         {
-            if (!profilesPage.Visible && !settingsPage.Visible) return;
-            profilesPage.Visible = settingsPage.Visible = false;
+            if (!remotePage.Visible && !profilesPage.Visible && !settingsPage.Visible) return;
+            remotePage.Visible = profilesPage.Visible = settingsPage.Visible = false;
             RefreshView();
         }
 
@@ -1755,6 +1804,58 @@ namespace FuzzyMacroLauncher
             }
         }
 
+        string AccessPath { get { return Path.Combine(Selected.Path, "remote-access.json"); } }
+
+        void ShowRemote()
+        {
+            if (Selected == null) return;
+            profilesPage.Visible = settingsPage.Visible = false;
+            remotePage.BringToFront();
+            remotePage.Visible = true;
+            remoteTitle.Text = "Remote Access";
+            remoteChoice.Items.Clear();
+            foreach (var item in instances) remoteChoice.Items.Add(item.Name);
+            remoteChoice.SelectedIndex = list.SelectedIndex;
+            remoteNote.Text = SelectedRuns ? "Close this instance before pairing. Access changes apply while running." : "Revoke pairing from Manage on the dashboard.";
+            try
+            {
+                var data = File.Exists(AccessPath) ? new System.Web.Script.Serialization.JavaScriptSerializer()
+                    .Deserialize<Dictionary<string, object>>(File.ReadAllText(AccessPath)) : null;
+                for (int i = 0; i < permissions.Count; i++)
+                    permissions[i].Checked = data == null ? i < 3 : object.Equals(data[remoteKeys[i]], true);
+                viewerIDs.Text = data == null ? "" : string.Join(", ", ((System.Collections.IEnumerable)data["viewers"]).Cast<string>());
+            }
+            catch (Exception)
+            {
+                foreach (var box in permissions) box.Checked = false;
+                viewerIDs.Clear();
+                remoteNote.Text = "Could not read access settings.";
+            }
+            RefreshView();
+        }
+
+        void SaveRemote()
+        {
+            if (Selected == null) return;
+            var ids = viewerIDs.Text.Split(',').Select(v => v.Trim()).Where(v => v.Length > 0).Distinct().ToArray();
+            if (ids.Length > 5 || ids.Any(v => !Regex.IsMatch(v, "^[0-9]{15,22}$")))
+            {
+                remoteNote.Text = "Enter up to five numeric Discord user IDs, 15–22 digits each.";
+                return;
+            }
+            var data = new Dictionary<string, object> { { "viewers", ids } };
+            for (int i = 0; i < permissions.Count; i++) data[remoteKeys[i]] = permissions[i].Checked;
+            try
+            {
+                string temp = AccessPath + ".tmp";
+                File.WriteAllText(temp, new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(data));
+                if (File.Exists(AccessPath)) File.Replace(temp, AccessPath, null);
+                else File.Move(temp, AccessPath);
+                remoteNote.Text = "Access saved.";
+            }
+            catch (Exception error) { remoteNote.Text = error.Message; }
+        }
+
         void PairRemote()
         {
             var instance = Selected;
@@ -1818,7 +1919,7 @@ namespace FuzzyMacroLauncher
                 }
             }, ok =>
             {
-                if (ok) SetStatus("Remote paired. Launch this instance to connect.");
+                if (ok) remoteNote.Text = "Remote paired. Launch this instance to connect.";
             });
         }
 

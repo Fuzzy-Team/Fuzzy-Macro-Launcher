@@ -109,6 +109,11 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     BOOL _scanning;
     // Profiles and how instances share them, over the instance's side of the window while it shows.
     FMProfilesView *_profilesPage;
+    NSPopUpButton *_remoteChoice;
+    NSView *_remotePage;
+    FMButton *_remoteButton, *_pairButton;
+    NSArray<NSButton *> *_permissions;
+    NSTextField *_viewerIDs, *_remoteNote, *_remoteTitle;
     FMSettingsView *_settingsPage;
     FMButton *_addButton, *_profilesButton, *_settingsButton, *_moreButton, *_changeButton;
     // Offered when a newer version than the instance's is out.
@@ -252,12 +257,14 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     _addButton = [self iconButton:@"new" tip:@"New Instance or Add Existing" action:@selector(showAddMenu:)];
     _profilesButton = [[FMButton alloc] initWithTitle:@"Profiles" style:FMButtonNav target:self action:@selector(showProfiles:)];
     _profilesButton.icon = @"profiles";
+    _remoteButton = [[FMButton alloc] initWithTitle:@"Remote Access" style:FMButtonNav target:self action:@selector(showRemote:)];
+    _remoteButton.icon = @"profiles";
     _settingsButton = [[FMButton alloc] initWithTitle:@"Settings" style:FMButtonNav target:self action:@selector(showSettings:)];
     _settingsButton.icon = @"settings";
     _launcherButton = [[FMButton alloc] initWithTitle:@"Update Launcher" style:FMButtonPrimary target:self action:@selector(updateLauncher:)];
     _launcherButton.compact = YES;
     _launcherButton.hidden = YES;
-    NSStackView *sidebarTools = [NSStackView stackViewWithViews:@[_launcherButton, _profilesButton, _settingsButton]];
+    NSStackView *sidebarTools = [NSStackView stackViewWithViews:@[_launcherButton, _profilesButton, _remoteButton, _settingsButton]];
     sidebarTools.orientation = NSUserInterfaceLayoutOrientationVertical;
     sidebarTools.spacing = 2;
     sidebarTools.translatesAutoresizingMaskIntoConstraints = NO;
@@ -377,6 +384,50 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     _settingsPage.menuBarOn = ^BOOL { return [weakSelf menuBarOn]; };
     _settingsPage.toggleMenuBar = ^{ [weakSelf toggleMenuBar:nil]; };
     [content addSubview:_settingsPage];
+    _remoteChoice = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    _remoteChoice.target = self;
+    _remoteChoice.action = @selector(changeRemoteInstance:);
+    [_remoteChoice.widthAnchor constraintEqualToConstant:320].active = YES;
+    _remoteTitle = FMLabel(@"Remote Access", 22, @"SemiBold", FMText);
+    _remoteNote = FMLabel(@"", 12, @"Regular", FMDim);
+    _viewerIDs = [NSTextField new];
+    _viewerIDs.placeholderString = @"Discord user IDs, separated by commas";
+    _pairButton = [[FMButton alloc] initWithTitle:@"Pair Remote" style:FMButtonQuiet target:self action:@selector(pairRemote:)];
+    FMButton *open = [[FMButton alloc] initWithTitle:@"Dashboard" style:FMButtonQuiet target:self action:@selector(openRemoteDashboard:)];
+    FMButton *save = [[FMButton alloc] initWithTitle:@"Save access" style:FMButtonPrimary target:self action:@selector(saveRemote:)];
+    NSMutableArray *boxes = [NSMutableArray array];
+    for (NSString *title in @[@"Allow remote controls", @"Show live stream to owner", @"Share interactive reports", @"Show recent Macro logs to owner", @"Let viewers read shared reports"]) {
+        NSButton *box = [NSButton checkboxWithTitle:title target:nil action:nil];
+        [boxes addObject:box];
+    }
+    _permissions = boxes;
+    NSStackView *actions = [NSStackView stackViewWithViews:@[save, _pairButton, open]];
+    for (NSView *button in actions.views) {
+        [button.widthAnchor constraintEqualToConstant:142].active = YES;
+        [button.heightAnchor constraintEqualToConstant:36].active = YES;
+    }
+    _remotePage = FMPanel(FMBackground);
+    NSStackView *stack = [NSStackView stackViewWithViews:@[_remoteTitle,
+        _remoteChoice,
+        boxes[0], boxes[1], boxes[2], boxes[3],
+        FMLabel(@"Read-only viewers · up to five Discord IDs can see status", 13, @"Medium", FMText),
+        _viewerIDs, boxes[4], actions, _remoteNote]];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeLeading;
+    stack.spacing = 12;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [_remotePage addSubview:stack];
+    [stack.topAnchor constraintEqualToAnchor:_remotePage.topAnchor constant:48].active = YES;
+    [stack.leadingAnchor constraintEqualToAnchor:_remotePage.leadingAnchor constant:36].active = YES;
+    [stack.trailingAnchor constraintEqualToAnchor:_remotePage.trailingAnchor constant:-36].active = YES;
+    _remotePage.hidden = YES;
+    _remotePage.translatesAutoresizingMaskIntoConstraints = NO;
+    [content addSubview:_remotePage];
+    [_viewerIDs.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
+    [_remotePage.leadingAnchor constraintEqualToAnchor:divider.trailingAnchor].active = YES;
+    [_remotePage.trailingAnchor constraintEqualToAnchor:content.trailingAnchor].active = YES;
+    [_remotePage.topAnchor constraintEqualToAnchor:content.topAnchor].active = YES;
+    [_remotePage.bottomAnchor constraintEqualToAnchor:content.bottomAnchor].active = YES;
     _stateLeading = [stateBox.leadingAnchor constraintEqualToAnchor:_play.trailingAnchor constant:20];
     NSLayoutXAxisAnchor *left = divider.trailingAnchor;
     [NSLayoutConstraint activateConstraints:@[
@@ -524,7 +575,7 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
                      : [@"Version " stringByAppendingString:version];
     }
     // Setup, Profiles and Settings cover the instance, and the sidebar's buttons stay off until Setup is done.
-    BOOL pages = _profilesPage.hidden && _settingsPage.hidden;
+    BOOL pages = _remotePage.hidden && _profilesPage.hidden && _settingsPage.hidden;
     BOOL ready = supported && instance && _setup.hidden && pages;
     // With no instances, the Launch button makes one.
     BOOL empty = supported && !instance && _setup.hidden && pages;
@@ -547,6 +598,10 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     _addButton.enabled = supported && !_busy && _setup.hidden;
     _profilesButton.enabled = _settingsButton.enabled = supported && _setup.hidden;
     _profilesButton.selected = !_profilesPage.hidden;
+    _remoteChoice.enabled = !_busy;
+    _remoteButton.enabled = supported && instance && _setup.hidden && !_busy;
+    _remoteButton.selected = !_remotePage.hidden;
+    _pairButton.enabled = instance && !_busy && ![self selectedRuns];
     _settingsButton.selected = !_settingsPage.hidden;
     [_table enumerateAvailableRowViewsUsingBlock:^(FMRowView *row, NSInteger index) { row.muted = !pages; }];
     _profilesPage.busy = _settingsPage.busy = _busy;
@@ -947,7 +1002,7 @@ static BOOL FMIsCommitHash(NSString *text) {
 }
 
 - (void)showSetup:(id)sender {
-    _profilesPage.hidden = _settingsPage.hidden = YES;
+    _remotePage.hidden = _profilesPage.hidden = _settingsPage.hidden = YES;
     _setup.hidden = NO;
     [_setup refreshPermissions];
     [self refresh];
@@ -987,7 +1042,7 @@ static BOOL FMIsCommitHash(NSString *text) {
 
 - (void)play:(id)sender {
     FMInstance *instance = [self selected];
-    if (!_profilesPage.hidden || !_settingsPage.hidden || _play.hidden) return;
+    if (!_remotePage.hidden || !_profilesPage.hidden || !_settingsPage.hidden || _play.hidden) return;
     if (!instance) return [self newInstance:nil];
     if (_task && [_runningFolder isEqualToString:instance.folder]) return [self stop];
     // The macro won't start without its permissions, so Setup comes first.
@@ -1348,6 +1403,55 @@ static BOOL FMIsCommitHash(NSString *text) {
     [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"https://dashboard.fuzzymacro.com/"]];
 }
 
+- (NSArray *)remoteKeys {
+    return @[@"controls", @"stream", @"reports", @"activity", @"shareReports"];
+}
+
+- (NSString *)remoteAccessPath {
+    return [[self selected].path stringByAppendingPathComponent:@"remote-access.json"];
+}
+
+- (void)changeRemoteInstance:(id)sender {
+    if (!_busy && _remoteChoice.indexOfSelectedItem >= 0)
+        [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:_remoteChoice.indexOfSelectedItem] byExtendingSelection:NO];
+}
+
+- (void)showRemote:(id)sender {
+    if (![self selected]) return;
+    _profilesPage.hidden = _settingsPage.hidden = YES;
+    _remotePage.hidden = NO;
+    [_remoteChoice removeAllItems];
+    for (FMInstance *item in _instances) [_remoteChoice addItemWithTitle:item.name];
+    [_remoteChoice selectItemAtIndex:_table.selectedRow];
+    NSData *data = [NSData dataWithContentsOfFile:self.remoteAccessPath];
+    NSDictionary *policy = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (![policy isKindOfClass:NSDictionary.class]) policy = nil;
+    NSArray *keys = self.remoteKeys;
+    for (NSUInteger i = 0; i < keys.count; i++)
+        _permissions[i].state = (data ? [policy[keys[i]] boolValue] : i < 3) ? NSControlStateValueOn : NSControlStateValueOff;
+    _viewerIDs.stringValue = [policy[@"viewers"] isKindOfClass:NSArray.class] ? [policy[@"viewers"] componentsJoinedByString:@", "] : @"";
+    _remoteNote.stringValue = [self selectedRuns] ? @"Close this instance before pairing. Access changes apply while running." : @"Revoke pairing from Manage on the dashboard.";
+    [self refresh];
+}
+
+- (void)saveRemote:(id)sender {
+    NSMutableArray *ids = [NSMutableArray array];
+    for (NSString *part in [_viewerIDs.stringValue componentsSeparatedByString:@","]) {
+        NSString *value = [part stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (!value.length || [ids containsObject:value]) continue;
+        if (ids.count >= 5 || ![[NSPredicate predicateWithFormat:@"SELF MATCHES '[0-9]{15,22}'"] evaluateWithObject:value]) {
+            _remoteNote.stringValue = @"Enter up to five numeric Discord user IDs, 15–22 digits each.";
+            return;
+        }
+        [ids addObject:value];
+    }
+    NSMutableDictionary *policy = [@{@"viewers":ids} mutableCopy];
+    NSArray *keys = self.remoteKeys;
+    for (NSUInteger i = 0; i < keys.count; i++) policy[keys[i]] = @(_permissions[i].state == NSControlStateValueOn);
+    NSData *data = [NSJSONSerialization dataWithJSONObject:policy options:0 error:nil];
+    _remoteNote.stringValue = [data writeToFile:self.remoteAccessPath atomically:YES] ? @"Access saved." : @"Could not save access.";
+}
+
 - (void)pairRemote:(id)sender {
     FMInstance *instance = [self selected];
     NSAlert *alert = FMAlert();
@@ -1408,7 +1512,7 @@ static BOOL FMIsCommitHash(NSString *text) {
             if (error) *error = [NSError errorWithDomain:@"Remote" code:1 userInfo:@{NSLocalizedDescriptionKey:message.length ? message : @"Could not pair Remote. Check Keychain access and try again."}];
             return NO;
         } done:^(BOOL ok) {
-            if (ok) [self setStatus:@"Remote paired. Launch this instance to connect."];
+            if (ok) self->_remoteNote.stringValue = @"Remote paired. Launch this instance to connect.";
         }];
         return;
     }
@@ -1550,6 +1654,7 @@ static BOOL FMIsCommitHash(NSString *text) {
         _profilesPage.note = nil;
         [_profilesPage reload];
     }
+    _remotePage.hidden = YES;
     _profilesPage.hidden = NO;
     _settingsPage.hidden = YES;
     [self refresh];
@@ -1557,6 +1662,7 @@ static BOOL FMIsCommitHash(NSString *text) {
 
 - (void)showSettings:(id)sender {
     [_settingsPage reload];
+    _remotePage.hidden = YES;
     _settingsPage.hidden = NO;
     _profilesPage.hidden = YES;
     [self refresh];
@@ -1564,8 +1670,8 @@ static BOOL FMIsCommitHash(NSString *text) {
 
 // Back to the selected instance from Profiles or Settings.
 - (void)showInstances {
-    if (_profilesPage.hidden && _settingsPage.hidden) return;
-    _profilesPage.hidden = _settingsPage.hidden = YES;
+    if (_remotePage.hidden && _profilesPage.hidden && _settingsPage.hidden) return;
+    _remotePage.hidden = _profilesPage.hidden = _settingsPage.hidden = YES;
     [self refresh];
     [self pollLog];
 }
@@ -1770,7 +1876,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     add(@"Health Check…", @selector(healthCheck:));
     add(@"Run History…", @selector(runHistory:));
     add(@"Schedule…", @selector(schedule:));
-    add(@"Pair Remote…", @selector(pairRemote:));
+
     add(@"Copy Start Link", @selector(copyStartLink:));
     [menu addItem:[NSMenuItem separatorItem]];
     add(@"Change Version…", @selector(changeVersion:));
@@ -2343,7 +2449,7 @@ static BOOL FMIsCommitHash(NSString *text) {
 
 - (NSTableRowView *)tableView:(NSTableView *)tableView rowViewForRow:(NSInteger)row {
     FMRowView *view = [FMRowView new];
-    view.muted = !_profilesPage.hidden || !_settingsPage.hidden;
+    view.muted = !_remotePage.hidden || !_profilesPage.hidden || !_settingsPage.hidden;
     return view;
 }
 
@@ -2382,6 +2488,7 @@ static BOOL FMIsCommitHash(NSString *text) {
         settings[@"selected"] = instance.folder;
         [_launcher saveSettings:settings];
     }
+    if (_remotePage && !_remotePage.hidden && instance) [self showRemote:nil];
     [self refresh];
     [self pollLog];
 }
