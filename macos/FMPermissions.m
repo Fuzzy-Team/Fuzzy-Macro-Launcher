@@ -2,6 +2,8 @@
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <IOKit/hidsystem/IOHIDLib.h>
+#import <dlfcn.h>
+#import <unistd.h>
 
 BOOL FMChromeBlocked(void) {
     NSString *folder = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Google/Chrome"];
@@ -10,6 +12,29 @@ BOOL FMChromeBlocked(void) {
     NSError *error = nil;
     [files contentsOfDirectoryAtPath:folder error:&error];
     return error.code == NSFileReadNoPermissionError;
+}
+
+// Early Catalina releases don't have these functions, and linking them directly crashes at launch.
+static BOOL FMScreenCaptureGranted(void) {
+    static BOOL (*preflight)(void);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ preflight = dlsym(RTLD_DEFAULT, "CGPreflightScreenCaptureAccess"); });
+    if (preflight) return preflight();
+    // Without the check, other apps' window names only show up once Screen Recording is allowed.
+    BOOL granted = NO;
+    CFArrayRef windows = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
+    for (NSDictionary *window in (__bridge NSArray *)windows) {
+        if ([window[(__bridge id)kCGWindowOwnerPID] intValue] == getpid()) continue;
+        if (window[(__bridge id)kCGWindowName]) { granted = YES; break; }
+    }
+    if (windows) CFRelease(windows);
+    return granted;
+}
+
+static void FMRequestScreenCapture(void) {
+    BOOL (*request)(void) = dlsym(RTLD_DEFAULT, "CGRequestScreenCaptureAccess");
+    if (request) request();
+    else { CGImageRef image = CGWindowListCreateImage(CGRectMake(0, 0, 1, 1), kCGWindowListOptionOnScreenOnly, kCGNullWindowID, kCGWindowImageDefault); if (image) CGImageRelease(image); }
 }
 
 static void FMOpenPane(NSString *pane) {
@@ -75,14 +100,15 @@ NSArray<FMPermission *> *FMPermissions(void) {
         NSString *asked = @"askedScreenRecording";
         [list addObject:[[FMPermission alloc] initWithName:os.majorVersion >= 15 ? @"Screen & System Audio Recording" : @"Screen Recording"
                                                     detail:@"Lets Fuzzy Macro see what's on screen." steps:FMTurnOn reminder:nil required:YES
-            check:^BOOL { return CGPreflightScreenCaptureAccess(); }
+            check:^BOOL { return FMScreenCaptureGranted(); }
             prompts:^BOOL { return ![[NSUserDefaults standardUserDefaults] boolForKey:asked]; }
             ask:^{
                 NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
                 if ([defaults boolForKey:asked]) return FMOpenPane(@"Privacy_ScreenCapture");
                 [defaults setBool:YES forKey:asked];
-                CGRequestScreenCaptureAccess();
+                FMRequestScreenCapture();
             }]];
+        if (dlsym(RTLD_DEFAULT, "IOHIDCheckAccess") && dlsym(RTLD_DEFAULT, "IOHIDRequestAccess"))
         [list addObject:[[FMPermission alloc] initWithName:@"Input Monitoring" detail:@"Lets Fuzzy Macro hear its hotkeys while Roblox is in front."
                                                      steps:FMTurnOn reminder:nil required:NO
             check:^BOOL { return IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted; }
