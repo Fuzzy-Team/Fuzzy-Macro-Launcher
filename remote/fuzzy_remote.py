@@ -3,6 +3,7 @@ import argparse
 import base64
 from collections import deque
 import getpass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ import urllib.error
 import urllib.request
 
 SERVICE = "Fuzzy Remote"
-USER_AGENT = "Fuzzy-Remote-Launcher/0.7.4"
+USER_AGENT = "Fuzzy-Remote-Launcher/0.7.5"
 API = "https://api.fuzzymacro.com"
 LOCAL = "http://127.0.0.1:8787"
 STATES = {0: "stopping", 1: "starting", 2: "running", 3: "ready",
@@ -60,15 +61,15 @@ def pair(base, code, name, host=False):
     return dict(base=base, id=result["id"], secret=hex(key.private_numbers().private_value))
 
 
-def instance_credentials(instance):
+def instance_credentials(instance, record=None):
     """Sign this instance in with the computer's key and return its connection record."""
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec, utils
-    store = vault()
-    raw = store.get_password(SERVICE, account(instance.parent))
-    if not raw:
-        return None
-    record = json.loads(raw)
+    if not record:
+        raw = vault().get_password(SERVICE, account(instance.parent))
+        if not raw:
+            return None
+        record = json.loads(raw)
     try:
         name = json.loads((instance / "instance.json").read_text(encoding="utf-8-sig")).get("name") or instance.name
     except (OSError, ValueError, AttributeError):
@@ -77,34 +78,77 @@ def instance_credentials(instance):
     key = ec.derive_private_key(int(record["secret"], 16), ec.SECP256R1())
     sig = key.sign(f"fuzzy-v1:instance:{record['id']}:{key_name}:{name}:{stamp}".encode(), ec.ECDSA(hashes.SHA256()))
     proof = encode(b"".join(n.to_bytes(32, "big") for n in utils.decode_dss_signature(sig)))
-    try:
-        result = post(f"{record['base']}/api/device/host/{record['id']}/instance",
-                      instance=key_name, name=name, ts=stamp, proof=proof)
-    except urllib.error.HTTPError as error:
-        if error.code == 403:
-            try:
-                store.delete_password(SERVICE, account(instance.parent))
-            except Exception:
-                pass
-            return None
-        raise
+    result = post(f"{record['base']}/api/device/host/{record['id']}/instance",
+                  instance=key_name, name=name, ts=stamp, proof=proof)
     return dict(base=record["base"], id=result["id"], secret=record["secret"])
 
 
-def connect(base, id, secret):
+def folders(root):
+    return sorted(p for p in root.iterdir() if p.is_dir() and (p / "instance.json").is_file())
+
+
+def computer_socket(root, instances, active=None):
+    raw = vault().get_password(SERVICE, account(root))
+    if not raw or not instances:
+        return None, {}
+    record = json.loads(raw)
+    base, host = record["base"], record["id"]
+    if base not in (API, LOCAL):
+        raise ValueError("Invalid host")
+    url = f"{base}/api/device/host/{host}"
+    start = time.monotonic()
+    try:
+        challenge = post(url + "/challenge")
+    except urllib.error.HTTPError as error:
+        if error.code == 403 and vault().get_password(SERVICE, account(root)) == raw:
+            vault().delete_password(SERVICE, account(root))
+            return None, {}
+        raise
+    known = set(challenge["registered"])
+    profiles = {}
+    ordered = ([active] if active else []) + [p for p in instances if p != active]
+    for instance in ordered:
+        device = hashlib.sha256(f"{host}:{instance.name[:64]}".encode()).hexdigest()[:32]
+        if device in profiles:
+            raise ValueError("Duplicate profile identifier")
+        if device not in known:
+            if len(known) >= 24:
+                continue
+            try:
+                registered = instance_credentials(instance, record)
+            except urllib.error.HTTPError as error:
+                if error.code == 409:
+                    continue
+                raise
+            if registered["id"] != device:
+                raise ValueError("Unexpected profile registration")
+            known.add(device)
+        profiles[device] = instance
+    if not profiles or (active and active not in profiles.values()):
+        raise ValueError("Profile limit reached")
+    if time.monotonic() - start > 20:
+        challenge = post(url + "/challenge")
+    return connect(**record, profiles=",".join(profiles), nonce=challenge["nonce"]), profiles
+
+
+def connect(base, id, secret, profiles=None, nonce=None):
     import websocket
     import certifi
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec, utils
     if base not in (API, LOCAL):
         raise ValueError("Invalid host")
-    url = f"{base}/api/device/{id}"
-    nonce = post(url + "/challenge")["nonce"]
+    url = f"{base}/api/device/{'host/' if profiles else ''}{id}"
+    nonce = nonce or post(url + "/challenge")["nonce"]
     key = ec.derive_private_key(int(secret, 16), ec.SECP256R1())
-    sig = key.sign(f"fuzzy-v1:{id}:{nonce}".encode(), ec.ECDSA(hashes.SHA256()))
+    message = f"fuzzy-host-v1:{id}:{nonce}:{profiles}" if profiles else f"fuzzy-v1:{id}:{nonce}"
+    sig = key.sign(message.encode(), ec.ECDSA(hashes.SHA256()))
     proof = encode(b"".join(n.to_bytes(32, "big") for n in utils.decode_dss_signature(sig)))
+    headers = {"User-Agent": USER_AGENT, "X-Nonce": nonce, "X-Proof": proof}
+    if profiles:
+        headers["X-Profiles"] = profiles
     return websocket.create_connection(url.replace("http", "ws", 1) + "/connect",
-                                       header={"User-Agent": USER_AGENT, "X-Nonce": nonce, "X-Proof": proof},
+                                       header=headers,
                                        sslopt={"ca_certs": certifi.where()}, timeout=10, redirect_limit=0)
 
 
@@ -290,7 +334,7 @@ def computer_info(instance):
 
 
 def metadata(gui=None):
-    info = {"launcher": "0.7.4", "platform": sys.platform, "update": True}
+    info = {"launcher": "0.7.5", "platform": sys.platform, "update": True}
     if gui:
         info.update(protocol=getattr(gui, "remoteProtocol", 1),
                     video=hasattr(gui, "remoteStreamControl"),
@@ -313,7 +357,7 @@ def task_info(gui):
         return {}
 
 
-def serve(gui, sock, seen, instance=None):
+def serve(gui, sock, seen, instance=None, instances=None, primary=None):
     info = computer_info(instance)
     import websocket
     sock.settimeout(1)
@@ -336,10 +380,12 @@ def serve(gui, sock, seen, instance=None):
         changed = False
         if time.monotonic() >= checked or policy != last_policy:
             checked = time.monotonic() + 5
+            if instances is not None and folders(instance.parent) != instances:
+                return
             current = task_info(gui) if policy["activity"] else {}
             changed = activity != current
             activity = current
-        if changed or result or policy != last_policy or stream != last_stream or previous != state or time.monotonic() - sent >= (50 if state in ("ready", "paused") else 25):
+        if changed or result or policy != last_policy or stream != last_stream or previous != state:
             last_policy = policy
             last_stream = stream
             frame = dict(state=state, policy=policy, live=True, stream=stream, details={**details, **activity}, **result)
@@ -347,6 +393,9 @@ def serve(gui, sock, seen, instance=None):
                 frame.update(info)
             sock.send(json.dumps(frame))
             previous, sent, result = state, time.monotonic(), {}
+        elif time.monotonic() - sent >= 45:
+            sock.send("ping")
+            sent = time.monotonic()
         if updates:
             try:
                 update = updates.collect(gui, policy, time.monotonic())
@@ -362,6 +411,8 @@ def serve(gui, sock, seen, instance=None):
         if not data:
             return
         received = time.monotonic()
+        if data == "pong":
+            continue
         msg = json.loads(data)
         if "watch" in msg:
             if not msg["watch"]:
@@ -372,7 +423,7 @@ def serve(gui, sock, seen, instance=None):
             sock.send(remote_reply(gui, msg, access(instance)))
         elif "request" in msg:
             policy = access(instance)
-            allowed = policy["controls"] and (policy["stream"] or not msg["action"].startswith("stream-"))
+            allowed = (not primary or msg.get("profile") == primary) and policy["controls"] and (policy["stream"] or not msg["action"].startswith("stream-"))
             result = dict(request=msg["request"], ok=allowed and execute(gui, msg, seen))
 
 
@@ -384,13 +435,15 @@ def worker(path):
     delay = 2
     while True:
         try:
-            record = instance_credentials(Path(path).parent)
-            if not record:
-                return
-            sock = connect(**record)
+            instance = Path(path).parent
+            instances = folders(instance.parent)
+            sock, profiles = computer_socket(instance.parent, instances, instance)
+            if not sock:
+                time.sleep(10)
+                continue
             try:
                 delay = 2
-                serve(gui, sock, seen, Path(path).parent)
+                serve(gui, sock, seen, instance, instances, next(iter(profiles)))
             finally:
                 sock.close()
         except Exception as exc:
@@ -425,88 +478,98 @@ def alive(pid):
         return False
 
 
-def monitor_instance(instance, parent):
-    seen = deque(maxlen=128)
-    delay = 2
-    while alive(parent) and instance.is_dir():
+def macro_open(instances):
+    for instance in instances:
         try:
-            pidfile = instance / "remote-macro.pid"
-            if pidfile.exists() and alive(pidfile.read_text().strip()):
-                time.sleep(2)
-                continue
-            record = instance_credentials(instance)
-            if not record:
-                time.sleep(10)
-                continue
-            sock = connect(**record)
-            try:
-                sock.settimeout(2)
-                sent = 0
-                last_policy = None
-                while alive(parent):
-                    policy = access(instance)
-                    if last_policy != policy or time.monotonic() - sent > 25:
-                        last_policy = policy
-                        sock.send(json.dumps(dict(state="closed", details=metadata(), policy=policy, **(computer_info(instance) if not sent else {}))))
-                        sent = time.monotonic()
-                    try:
-                        data = sock.recv()
-                    except __import__("websocket").WebSocketTimeoutException:
-                        continue
-                    if not data:
-                        break
-                    msg = json.loads(data)
-                    if "request" not in msg:
-                        continue
-                    now = time.time() * 1000
-                    ok = (access(instance)["controls"] and msg.get("action") in ("launch", "update-launcher") and msg["request"] not in seen
-                          and now < msg.get("expires", 0) <= now + 30000)
-                    busy = False
-                    if ok:
-                        for sibling in instance.parent.glob("*/remote-macro.pid"):
-                            try:
-                                if sibling.parent != instance and alive(sibling.read_text().strip()):
-                                    busy = True
-                                    ok = False
-                                    break
-                            except OSError:
-                                continue
-                    if ok:
-                        seen.append(msg["request"])
-                        name = json.loads((instance / "instance.json").read_text()).get("name", instance.name)
-                        url = ("fuzzylauncher://update-launcher" if msg["action"] == "update-launcher"
-                               else "fuzzylauncher://launch?instance=" + urllib.parse.quote(name, safe=""))
-                        if sys.platform == "darwin":
-                            subprocess.check_call(["/usr/bin/open", url])
-                        else:
-                            os.startfile(url)
-                    sock.send(json.dumps(dict(state="closed", details=metadata(), policy=access(instance), request=msg["request"], busy=busy, ok=ok)))
-                    if ok:
-                        break
-            finally:
-                sock.close()
-            delay = 2
-            time.sleep(15)
-        except Exception:
-            time.sleep(delay)
-            delay = min(120, delay * 2)
+            if alive((instance / "remote-macro.pid").read_text().strip()):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def launch_request(msg, profiles, seen):
+    instance = profiles.get(msg.get("profile"))
+    now = time.time() * 1000
+    if (not instance or not access(instance)["controls"] or
+            msg.get("action") not in ("launch", "update-launcher") or msg["request"] in seen or
+            not now < msg.get("expires", 0) <= now + 30000):
+        return False, False
+    if macro_open(folders(instance.parent)):
+        return False, True
+    seen.append(msg["request"])
+    name = json.loads((instance / "instance.json").read_text(encoding="utf-8-sig")).get("name") or instance.name
+    url = ("fuzzylauncher://update-launcher" if msg["action"] == "update-launcher"
+           else "fuzzylauncher://launch?instance=" + urllib.parse.quote(name, safe=""))
+    if sys.platform == "darwin":
+        subprocess.check_call(["/usr/bin/open", url])
+    else:
+        os.startfile(url)
+    return True, False
+
+
+def idle_socket(sock, profiles, parent, instances, seen):
+    import websocket
+    instance = next(iter(profiles.values()))
+    sock.settimeout(2)
+    last_policy = None
+    sent = 0
+    received = time.monotonic()
+    while alive(parent) and time.monotonic() - received < 100:
+        if folders(instance.parent) != instances or macro_open(instances):
+            return
+        policy = access(instance)
+        if last_policy != policy:
+            sock.send(json.dumps(dict(state="closed", details=metadata(), policy=policy,
+                                      **(computer_info(instance) if not sent else {}))))
+            last_policy = policy
+            sent = time.monotonic()
+        elif time.monotonic() - sent >= 45:
+            sock.send("ping")
+            sent = time.monotonic()
+        try:
+            data = sock.recv()
+        except websocket.WebSocketTimeoutException:
+            continue
+        if not data:
+            return
+        received = time.monotonic()
+        if data == "pong":
+            continue
+        msg = json.loads(data)
+        if "request" not in msg:
+            continue
+        ok, busy = launch_request(msg, profiles, seen)
+        sock.send(json.dumps(dict(state="closed", details=metadata(), policy=access(instance),
+                                  request=msg["request"], busy=busy, ok=ok)))
+        if ok:
+            return
 
 
 def monitor(root, parent):
     subprocess.check_call([sys.executable, "-s", str(Path(__file__).with_name("install.py"))])
-    threads = {}
-    for instance in root.iterdir():
-        try:
-            vault().delete_password(SERVICE, account(instance / "run_state"))
-        except Exception:
-            pass
+    seen = deque(maxlen=128)
+    delay = 2
     while alive(parent):
-        for instance in root.iterdir():
-            if instance.is_dir() and (instance not in threads or not threads[instance].is_alive()):
-                thread = threading.Thread(target=monitor_instance, args=(instance, parent), daemon=True)
-                threads[instance] = thread
-                thread.start()
-        time.sleep(3)
+        try:
+            instances = folders(root)
+            if not instances or macro_open(instances):
+                time.sleep(2)
+                continue
+            sock, profiles = computer_socket(root, instances)
+            if not sock:
+                time.sleep(5)
+                continue
+            try:
+                delay = 2
+                if not macro_open(instances):
+                    idle_socket(sock, profiles, parent, instances, seen)
+            finally:
+                sock.close()
+        except Exception as exc:
+            print("Fuzzy Remote disconnected", type(exc).__name__)
+            delay = min(120, delay * 2)
+        time.sleep(delay + random.random())
 
 
 def attach():
