@@ -621,7 +621,7 @@ static NSString *FMLoginAgentPath(void) {
         return;
     }
     [[NSFileManager defaultManager] createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-    NSDictionary *agent = @{@"Label": FMLoginLabel, @"ProgramArguments": @[@"/usr/bin/open", [NSBundle mainBundle].bundlePath],
+    NSDictionary *agent = @{@"Label": FMLoginLabel, @"ProgramArguments": @[@"/usr/bin/open", @"-g", [NSBundle mainBundle].bundlePath, @"--args", @"--login"],
                             @"RunAtLoad": @YES, @"LimitLoadToSessionType": @"Aqua"};
     [agent writeToFile:path atomically:YES];
 }

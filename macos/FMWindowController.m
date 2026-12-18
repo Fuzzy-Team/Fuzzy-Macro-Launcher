@@ -194,6 +194,7 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
                                                      backing:NSBackingStoreBuffered defer:NO];
     if ((self = [super initWithWindow:window])) {
         _launcher = [FMLauncher new];
+        window.releasedWhenClosed = NO;
         window.title = @"Fuzzy Macro Launcher";
         window.titleVisibility = NSWindowTitleHidden;
         window.titlebarAppearsTransparent = YES;
@@ -1166,6 +1167,10 @@ static BOOL FMIsCommitHash(NSString *text) {
     });
 }
 
+- (BOOL)stayOpen {
+    return [_launcher boolSetting:@"stayOpen" fallback:NO];
+}
+
 - (BOOL)shouldQuit {
     if (!_task || _updatingLauncher) return YES;
     NSAlert *alert = FMAlert();
@@ -1822,6 +1827,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     if ([self addLaunchItemsTo:menu]) [menu addItem:[NSMenuItem separatorItem]];
     [menu addItemWithTitle:@"Show Launcher" action:@selector(showLauncher:) keyEquivalent:@""].target = self;
     [menu addItemWithTitle:@"Show Status in Menu Bar" action:@selector(toggleMenuBar:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"Quit Launcher" action:@selector(terminate:) keyEquivalent:@""].target = NSApp;
     _statusItem.menu = menu;
 }
 
@@ -1980,7 +1986,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     NSAlert *alert = FMAlert();
     alert.messageText = [NSString stringWithFormat:@"Schedule “%@”", instance.name];
     alert.informativeText = @"Fuzzy Macro starts at the first time and closes at the second, every day. The launcher has to be open, "
-                             "so turn on Open at login in Settings to keep the schedule after a restart. Update before starting installs the newest "
+                             "so turn on Open at startup in Settings to keep the schedule after a restart. Update before starting installs the newest "
                              "version first.";
     [alert addButtonWithTitle:@"Save"];
     [alert addButtonWithTitle:@"Cancel"];

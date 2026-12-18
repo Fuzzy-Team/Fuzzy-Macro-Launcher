@@ -552,7 +552,7 @@ namespace FuzzyMacroLauncher
                 {
                     using (var key = Registry.CurrentUser.CreateSubKey(RunKey))
                     {
-                        if (value) key.SetValue("Fuzzy Macro Launcher", "\"" + ExePath + "\"");
+                        if (value) key.SetValue("Fuzzy Macro Launcher", "\"" + ExePath + "\" --login");
                         else key.DeleteValue("Fuzzy Macro Launcher", false);
                     }
                 }

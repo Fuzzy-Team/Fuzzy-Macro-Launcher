@@ -382,6 +382,11 @@ namespace FuzzyMacroLauncher
             updatesCheckedAt = DateTime.UtcNow;
             ticker.Start();
             if (startLink != null) OpenLink(startLink);
+            else if (Environment.GetCommandLineArgs().Contains("--login") && launcher.BoolSetting("stayOpen", false))
+            {
+                Hide();
+                UpdateTray();
+            }
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
@@ -1269,8 +1274,18 @@ namespace FuzzyMacroLauncher
             RefreshView();
         }
 
+        bool quitting;
+
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            if (!quitting && !updatingLauncher && e.CloseReason == CloseReason.UserClosing && launcher.BoolSetting("stayOpen", false))
+            {
+                e.Cancel = true;
+                Hide();
+                UpdateTray();
+                base.OnFormClosing(e);
+                return;
+            }
             if (running != null && !updatingLauncher && e.CloseReason == CloseReason.UserClosing)
             {
                 var answer = MessageBox.Show(this, "Fuzzy Macro keeps running after the launcher closes.", "Fuzzy Macro is still running",
@@ -1900,7 +1915,7 @@ namespace FuzzyMacroLauncher
         // What the macro is doing, in the notification area's tooltip.
         void UpdateTray()
         {
-            tray.Visible = TrayOn || trayHider.Enabled;
+            tray.Visible = TrayOn || trayHider.Enabled || !Visible;
             tray.Text = Clip("Fuzzy Macro Launcher: " + (running != null ? RunWord() : "Idle"), 63);
         }
 
@@ -1920,6 +1935,7 @@ namespace FuzzyMacroLauncher
             }
             if (instances.Count > 0) trayMenu.Items.Add(new ToolStripSeparator());
             trayMenu.Items.Add("Show Launcher", null, (s, e) => ShowLauncher());
+            trayMenu.Items.Add("Quit Launcher", null, (s, e) => { quitting = true; Close(); quitting = false; });
             trayMenu.Items.Add(new ToolStripMenuItem("Show Status in Notification Area", null, (s, e) => ToggleTray()) { Checked = TrayOn });
         }
 
@@ -1927,6 +1943,7 @@ namespace FuzzyMacroLauncher
         {
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             Show();
+            UpdateTray();
             Activate();
         }
 
@@ -2158,7 +2175,7 @@ namespace FuzzyMacroLauncher
                 layout.Controls.Add(new Label
                 {
                     Text = "Fuzzy Macro starts at the first time and closes at the second, every day. The launcher has to be open, "
-                        + "so turn on Open when Windows starts in Settings to keep the schedule after a restart. Update before starting "
+                        + "so turn on Open at startup in Settings to keep the schedule after a restart. Update before starting "
                         + "installs the newest version first.",
                     AutoSize = true,
                     MaximumSize = new Size(360, 0),

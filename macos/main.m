@@ -70,13 +70,20 @@ static NSMenuItem *FMItem(NSString *title, SEL action, NSString *key) {
     NSApp.mainMenu = menu;
 
     self.controller = [FMWindowController new];
-    [self.controller showWindow:nil];
-    [NSApp activateIgnoringOtherApps:YES];
+    if (![self.controller stayOpen] || ![NSProcessInfo.processInfo.arguments containsObject:@"--login"]) {
+        [self.controller showWindow:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+    }
     if (_pendingLink) [self.controller openLink:_pendingLink];
     _pendingLink = nil;
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {
+    return ![self.controller stayOpen];
+}
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)visible {
+    if (!visible) [self.controller showWindow:nil];
     return YES;
 }
 
