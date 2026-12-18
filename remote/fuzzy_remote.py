@@ -131,7 +131,7 @@ def access(instance):
         viewers = data["viewers"]
         if not isinstance(viewers, list) or len(viewers) > 5 or not all(re.fullmatch(r"[0-9]{15,22}", v) for v in viewers):
             raise ValueError()
-        return dict({k: data.get(k) is True for k in defaults if k != "viewers"}, viewers=viewers)
+        return dict({k: data.get(k) in (True, 1) for k in defaults if k != "viewers"}, viewers=viewers)
     except FileNotFoundError:
         return defaults
     except (OSError, ValueError, TypeError, KeyError, AttributeError):

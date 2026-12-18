@@ -1484,7 +1484,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     }
     NSMutableDictionary *policy = [@{@"viewers":ids} mutableCopy];
     NSArray *keys = self.remoteKeys;
-    for (NSUInteger i = 0; i < keys.count; i++) policy[keys[i]] = @(_permissions[i].state == NSControlStateValueOn);
+    for (NSUInteger i = 0; i < keys.count; i++) policy[keys[i]] = [NSNumber numberWithBool:_permissions[i].state == NSControlStateValueOn];
     NSData *data = [NSJSONSerialization dataWithJSONObject:policy options:0 error:nil];
     _remoteNote.stringValue = [data writeToFile:self.remoteAccessPath atomically:YES] ? @"Access saved." : @"Could not save access.";
 }
