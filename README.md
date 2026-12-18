@@ -8,16 +8,18 @@ Runs on macOS 10.12 and later (Intel and Apple Silicon) and on 64-bit Windows 10
 
 ## Download
 
-Get the latest zip from the [releases page](https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/latest).
+Get the latest installer from the [releases page](https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/latest).
 
-**Mac:** download `Fuzzy-Macro-Launcher-<version>-macOS.zip` and unzip it. Drag Fuzzy Macro Launcher to your Applications folder and open it. The app isn't signed, so macOS blocks it the first time. Go to System Settings, then Privacy & Security, and click Open Anyway. On older macOS versions, right-click the app and choose Open instead.
+**Mac:** download `Fuzzy-Macro-Launcher-<version>-macOS.dmg`, open it and drag Fuzzy Macro Launcher onto Applications. The app isn't signed, so macOS blocks it the first time. Go to System Settings, then Privacy & Security, and click Open Anyway. On older macOS versions, right-click the app and choose Open instead.
 
-**Windows:** download `Fuzzy-Macro-Launcher-<version>-Windows.zip` and extract all of it to a folder. Keep the `.exe` and the `.config` file together. Run Fuzzy Macro Launcher.exe. If SmartScreen warns you, click More info, then Run anyway.
+**Windows:** download `Fuzzy-Macro-Launcher-<version>-Windows-Setup.exe` and run it. It installs for your user account and needs no admin rights. If SmartScreen warns you, click More info, then Run anyway.
+
+The releases also have `-macOS.zip` and `-Windows.zip` copies of the app. The launcher uses them to update itself.
 
 ## Building
 
 - Mac app: `macos/build.sh` (needs the Xcode command-line tools).
-- Windows app: `dotnet build windows -c Release`.
+- Windows app: `dotnet build windows -c Release -o build/windows`. The installer is built from that output with [Inno Setup](https://jrsoftware.org/isinfo.php): `ISCC /DAppVersion=<version> windows\installer.iss`.
 - Python runtimes and add-ons: `python3 runtimes/build.py <id>`. Mac ones build on a Mac and Windows ones build on Windows. Upload the archive from `dist/` to the `runtimes` release, then commit `runtimes.json`.
 
 `compat.json` lists versions of the macro that can't work on a Mac, like 1.4.0 and older on macOS 27.3. The Mac launcher warns before launching one and in Health Check. It reads the copy on `main`, so a new entry reaches people without a launcher release, and the app carries the list it was built with.
