@@ -2043,6 +2043,9 @@ static BOOL FMIsCommitHash(NSString *text) {
 - (void)openLink:(NSURL *)url {
     NSString *action = url.host.lowercaseString;
     if ([action isEqualToString:@"close"]) {
+        for (NSURLQueryItem *item in [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].queryItems) {
+            if ([item.name isEqualToString:@"folder"] && ![item.value isEqualToString:_runningFolder]) return;
+        }
         if (_task) [self stop];
         return;
     }

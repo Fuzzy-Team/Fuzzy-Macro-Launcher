@@ -2252,6 +2252,12 @@ namespace FuzzyMacroLauncher
             var action = url.Host.ToLowerInvariant();
             if (action == "close")
             {
+                foreach (var entry in url.Query.TrimStart('?').Split('&'))
+                {
+                    var parts = entry.Split(new[] { '=' }, 2);
+                    if (parts.Length == 2 && Uri.UnescapeDataString(parts[0]) == "folder" &&
+                        Uri.UnescapeDataString(parts[1]) != runningFolder) return;
+                }
                 if (running != null) StopMacro(null);
                 return;
             }

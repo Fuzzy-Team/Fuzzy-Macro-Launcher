@@ -82,6 +82,17 @@ def execute(gui, msg, seen):
     if request in seen or not now < msg["expires"] <= now + 30000:
         return False
     seen.append(request)
+    if msg["action"] == "close":
+        path = os.environ.get("FUZZY_RUN_STATE_FILE")
+        if not path:
+            return False
+        folder = Path(path).parent.name
+        url = "fuzzylauncher://close?folder=" + urllib.parse.quote(folder, safe="")
+        if sys.platform == "darwin":
+            subprocess.check_call(["/usr/bin/open", url])
+        else:
+            os.startfile(url)
+        return True
     fn = {"start": gui.start, "stop": gui.stop, "pause": gui.pause,
           "resume": gui.resume}.get(msg["action"])
     return bool(fn and (fn() or {}).get("ok"))
