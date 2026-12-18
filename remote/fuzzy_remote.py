@@ -133,16 +133,67 @@ def access(instance):
         return dict(controls=False, stream=False, reports=False, activity=False, shareReports=False, viewers=[])
 
 
+def recent_rows(gui):
+    import re
+
+    def clean(value):
+        return re.sub(r"(?i)https?://\S+|[A-Za-z0-9_.-]{32,}", "[hidden]", str(value))[:240]
+
+    logs = getattr(gui, "getRecentLogs", lambda: [])()
+    return [{key: clean(row.get(key, "")) for key in ("title", "desc", "time", "color")}
+            for row in logs[-20:] if isinstance(row, dict)]
+
+
+def summary(data):
+    session = data.get("reports", {}).get("session")
+    if data.get("hasData") and session:
+        return {key: session.get(key, 0) for key in ("earned", "perHour", "sessionTime")}
+    return None
+
+
+def log_changes(previous, rows):
+    if previous == rows:
+        return {}
+    if previous:
+        for n in range(min(len(previous), len(rows)), 0, -1):
+            if previous[-n:] == rows[:n]:
+                return {"logs": rows[n:]}
+    return {"logs": rows, "reset": True}
+
+
+class LiveUpdates:
+    def __init__(self):
+        self.rows = self.revision = None
+        self.check_logs = self.check_stats = 0
+
+    def collect(self, gui, policy, now):
+        update = {}
+        if policy["activity"] and now >= self.check_logs:
+            self.check_logs = now + 5
+            rows = recent_rows(gui)
+            update.update(log_changes(self.rows, rows))
+            self.rows = rows
+        if policy["reports"] and now >= self.check_stats:
+            self.check_stats = now + 30
+            try:
+                from modules.reports import interactive
+                data = interactive.buildReportPayload()
+                history = interactive.listHistory()
+                revision = ",".join(str(int(stamp)) for stamp in (
+                    data.get("updated", 0) * 1000,
+                    *[next((entry["start"] for entry in history[key]), 0) for key in ("hours", "sessions")]))
+                if revision != self.revision:
+                    update.update(summary=summary(data), revision=revision)
+                    self.revision = revision
+            except Exception:
+                pass
+        return update
+
+
 def remote_reply(gui, msg, policy):
     if msg.get("path") == "activity":
         if policy["activity"] and not msg.get("viewer"):
-            import re
-            def clean(value):
-                return re.sub(r"(?i)https?://\S+|[A-Za-z0-9_.-]{32,}", "[hidden]", str(value))[:240]
-            logs = getattr(gui, "getRecentLogs", lambda: [])()
-            rows = [{key: clean(row.get(key, "")) for key in ("title", "desc", "time", "color")}
-                    for row in logs[-20:] if isinstance(row, dict)]
-            return json.dumps({"report": msg["report"], "payload": rows})
+            return json.dumps({"report": msg["report"], "payload": recent_rows(gui)})
     elif policy["reports"] and (not msg.get("viewer") or
             (policy["shareReports"] and msg["viewer"] in policy["viewers"])):
         return report_reply(msg)
@@ -157,6 +208,8 @@ def report_reply(msg):
         path = msg.get("path", "")
         if path == "data":
             reply["payload"] = interactive.buildReportPayload()
+        elif path == "summary":
+            reply["payload"] = summary(interactive.buildReportPayload())
         elif path == "history":
             reply["payload"] = interactive.listHistory()
         elif re.fullmatch(r"history/(hourly|session)-[0-9]{1,20}", path):
@@ -204,16 +257,30 @@ def serve(gui, sock, seen, instance=None):
     sent = 0
     received = time.monotonic()
     result = {}
-    while time.monotonic() - received < 65:
+    updates = None
+    last_stream = None
+    while time.monotonic() - received < 100:
         state = STATES.get(gui.run.value, "unknown")
         policy = access(instance)
-        if result or policy != last_policy or previous != state or time.monotonic() - sent >= 25:
+        stream = stream_url() if policy["stream"] else None
+        if policy != last_policy and updates:
+            updates = LiveUpdates()
+        if result or policy != last_policy or stream != last_stream or previous != state or time.monotonic() - sent >= (50 if state in ("ready", "paused") else 25):
             last_policy = policy
-            frame = dict(state=state, policy=policy, stream=stream_url() if policy["stream"] else None, **result)
+            last_stream = stream
+            frame = dict(state=state, policy=policy, live=True, stream=stream, **result)
             if previous is None and len(json.dumps(dict(frame, **info))) <= 512:
                 frame.update(info)
             sock.send(json.dumps(frame))
             previous, sent, result = state, time.monotonic(), {}
+        if updates:
+            try:
+                update = updates.collect(gui, policy, time.monotonic())
+                encoded = json.dumps({"update": update}, allow_nan=False, ensure_ascii=False)
+            except Exception:
+                update = None
+            if update and len(encoded.encode()) <= 65536:
+                sock.send(encoded)
         try:
             data = sock.recv()
         except websocket.WebSocketTimeoutException:
@@ -222,6 +289,11 @@ def serve(gui, sock, seen, instance=None):
             return
         received = time.monotonic()
         msg = json.loads(data)
+        if "watch" in msg:
+            if not msg["watch"]:
+                updates = None
+            elif not updates or not msg.get("ack"):
+                updates = LiveUpdates()
         if "report" in msg:
             sock.send(remote_reply(gui, msg, access(instance)))
         elif "request" in msg:
