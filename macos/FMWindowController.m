@@ -9,6 +9,15 @@
 #import <UserNotifications/UserNotifications.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <libproc.h>
+#include <sys/proc.h>
+
+static unsigned long long FMStartTime(pid_t pid) {
+    struct proc_bsdinfo info = {0};
+    if (pid <= 1 || proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != sizeof info ||
+        info.pbi_uid != getuid() || info.pbi_status == SZOMB) return 0;
+    return info.pbi_start_tvsec * 1000000ULL + info.pbi_start_tvusec;
+}
 
 
 // Alerts are dark too, on every macOS version.
@@ -148,6 +157,9 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     NSString *_notice;
     // The macro: started, then its window opened, then closing. Only one runs at a time.
     NSTask *_task;
+    pid_t _recoveredPID;
+    unsigned long long _birth;
+    BOOL _checkedRun;
     NSTask *_remoteMonitor;
     NSString *_runningFolder;
     BOOL _opened, _closing, _probing;
@@ -515,6 +527,22 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
 
 - (void)reloadSelecting:(NSString *)folder {
     _instances = [_launcher instances];
+    if (!_checkedRun && _instances.count) {
+        _checkedRun = YES;
+        NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"macroProcess"];
+        pid_t pid = [saved[@"pid"] intValue];
+        unsigned long long birth = [saved[@"birth"] unsignedLongLongValue];
+        FMInstance *instance = [self instanceInFolder:saved[@"folder"]];
+        if (instance && birth && FMStartTime(pid) == birth) {
+            _task = [NSTask new]; // Identity token only. The child belongs to the previous Launcher.
+            _recoveredPID = pid;
+            _birth = birth;
+            _runningFolder = instance.folder;
+            _stateFile = [instance.path stringByAppendingPathComponent:@"run_state"];
+            _opened = YES;
+            _macroState = -1;
+        }
+    }
     [_table reloadData];
     NSUInteger row = [_instances indexOfObjectPassingTest:^BOOL(FMInstance *i, NSUInteger idx, BOOL *stop) {
         return [i.folder isEqualToString:folder];
@@ -1147,6 +1175,8 @@ static BOOL FMIsCommitHash(NSString *text) {
         return [self alert:@"Fuzzy Macro couldn't start" info:exception.reason];
     }
     _task = task;
+    _birth = FMStartTime(task.processIdentifier);
+    [NSUserDefaults.standardUserDefaults setObject:@{@"pid":@(task.processIdentifier), @"birth":@(_birth), @"folder":instance.folder} forKey:@"macroProcess"];
     _runningFolder = instance.folder;
     [instance beginRun:_startReason];
     _startReason = nil;
@@ -1165,6 +1195,10 @@ static BOOL FMIsCommitHash(NSString *text) {
     _closing = YES;
     _restartToken++;
     [self reloadSelecting:[self selected].folder];
+    if (_recoveredPID) {
+        if (FMStartTime(_recoveredPID) == _birth) kill(_recoveredPID, SIGTERM);
+        return;
+    }
     [task terminate];
     // The macro releases held keys before it exits. Force it after 10 seconds.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
@@ -1187,7 +1221,10 @@ static BOOL FMIsCommitHash(NSString *text) {
     _opened = _closing = NO;
     _macroState = -1;
     _usage = nil;
-    BOOL clean = task.terminationStatus == 0 || task.terminationReason == NSTaskTerminationReasonUncaughtSignal;
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"macroProcess"];
+    BOOL recovered = _recoveredPID != 0;
+    _recoveredPID = 0;
+    BOOL clean = recovered || task.terminationStatus == 0 || task.terminationReason == NSTaskTerminationReasonUncaughtSignal;
     _notice = clean ? nil : @"Stopped with an error. The log shows what happened.";
     [instance endRun:!clean ? @"error" : closing ? (stopReason ?: @"closed") : @"exited"];
     if (!clean && !closing && instance) [self crashed:instance opened:opened running:wasRunning];
@@ -1430,7 +1467,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     for (NSUInteger i = 0; i < keys.count; i++)
         _permissions[i].state = (data ? [policy[keys[i]] boolValue] : i < 3) ? NSControlStateValueOn : NSControlStateValueOff;
     _viewerIDs.stringValue = [policy[@"viewers"] isKindOfClass:NSArray.class] ? [policy[@"viewers"] componentsJoinedByString:@", "] : @"";
-    _remoteNote.stringValue = [self selectedRuns] ? @"Close this instance before pairing. Access changes apply while running." : @"Revoke pairing from Manage on the dashboard.";
+    _remoteNote.stringValue = [self selectedRuns] ? @"Close this instance before pairing. Access changes apply while running." : @"Revoke pairing from Devices on the dashboard.";
     [self refresh];
 }
 
@@ -1989,10 +2026,11 @@ static BOOL FMIsCommitHash(NSString *text) {
 - (void)measureUsage {
     if (!_task || !_opened || _closing || _measuring || (_usageCheckedAt && -[_usageCheckedAt timeIntervalSinceNow] < 2)) return;
     NSTask *task = _task;
+    pid_t measuredPID = _recoveredPID ?: task.processIdentifier;
     _measuring = YES;
     _usageCheckedAt = [NSDate date];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSDictionary *usage = [self->_launcher usageOfProcess:task.processIdentifier];
+        NSDictionary *usage = [self->_launcher usageOfProcess:measuredPID];
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_measuring = NO;
             if (!usage || task != self->_task) return;
@@ -2281,6 +2319,7 @@ static BOOL FMIsCommitHash(NSString *text) {
 #pragma mark - Log and window
 
 - (void)tick:(NSTimer *)timer {
+    if (_recoveredPID && FMStartTime(_recoveredPID) != _birth) [self macroEnded:_task];
     [self pollLog];
     [self probeWindow];
     [self readMacroState];

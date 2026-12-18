@@ -162,6 +162,18 @@ namespace FuzzyMacroLauncher
         static extern bool CloseHandle(IntPtr handle);
 
         // The processor time each process had used at the last measurement, and when that was.
+        public static long Birth(int id)
+        {
+            var handle = OpenProcess(QueryLimitedInformation, false, id);
+            if (handle == IntPtr.Zero) return 0;
+            try
+            {
+                long created, exited, kernel, user;
+                return GetProcessTimes(handle, out created, out exited, out kernel, out user) && exited == 0 ? created : 0;
+            }
+            finally { CloseHandle(handle); }
+        }
+
         Dictionary<int, long> used = new Dictionary<int, long>();
         long measuredAt;
 

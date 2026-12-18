@@ -396,6 +396,7 @@ namespace FuzzyMacroLauncher
                 ProbeWindow();
                 ReadMacroState();
                 MeasureUsage();
+                if (running != null && recoveredBirth != 0 && UsageMeter.Birth(running.Id) != recoveredBirth) MacroEnded(running);
                 RunSchedules();
                 if ((DateTime.UtcNow - updatesCheckedAt).TotalHours > 6)
                 {
@@ -517,9 +518,39 @@ namespace FuzzyMacroLauncher
             return opened && !closing && macroState != 0 && macroState != 1 && macroState != 4 && macroState != 6;
         }
 
+        const string RunKey = @"HKEY_CURRENT_USER\Software\Fuzzy Macro Launcher";
+        long recoveredBirth;
+        bool checkedRun;
+
+        void RecoverRun()
+        {
+            if (checkedRun || instances.Count == 0) return;
+            checkedRun = true;
+            try
+            {
+                var saved = (Microsoft.Win32.Registry.GetValue(RunKey, "Process", "") as string ?? "").Split(new[] { '|' }, 3);
+                int id; long birth;
+                if (saved.Length != 3 || !int.TryParse(saved[0], out id) || !long.TryParse(saved[1], out birth)
+                    || birth <= 0 || UsageMeter.Birth(id) != birth) return;
+                var instance = InstanceIn(saved[2]);
+                if (instance == null) return;
+                var process = Process.GetProcessById(id);
+                if (process.SessionId != Process.GetCurrentProcess().SessionId || !string.Equals(process.ProcessName, "cmd", StringComparison.OrdinalIgnoreCase)) return;
+                running = process;
+                recoveredBirth = birth;
+                runningFolder = instance.Folder;
+                stateFile = instance.StatePath;
+                opened = true;
+                macroState = -1;
+                meter = new UsageMeter();
+            }
+            catch (Exception) { SetStatus("Could not reconnect to Macro. Check the running instance before launching."); }
+        }
+
         void Reload(string folder)
         {
             instances = launcher.Instances();
+            RecoverRun();
             list.BeginUpdate();
             list.Items.Clear();
             foreach (var instance in instances) list.Items.Add(instance.Name);
@@ -1198,6 +1229,8 @@ namespace FuzzyMacroLauncher
             if (process == null) return;
             running = process;
             runningFolder = instance.Folder;
+            try { Microsoft.Win32.Registry.SetValue(RunKey, "Process", process.Id + "|" + UsageMeter.Birth(process.Id) + "|" + instance.Folder); }
+            catch (Exception) { SetStatus("Could not save the running instance for recovery."); }
             launcher.BeginRun(instance, startReason);
             startReason = null;
             stateFile = instance.StatePath;
@@ -1226,6 +1259,7 @@ namespace FuzzyMacroLauncher
             restartToken++;
             try
             {
+                if (recoveredBirth != 0 && UsageMeter.Birth(running.Id) != recoveredBirth) return;
                 Process.Start(new ProcessStartInfo("taskkill.exe", "/PID " + running.Id + " /T /F")
                 {
                     UseShellExecute = true,
@@ -1262,6 +1296,8 @@ namespace FuzzyMacroLauncher
             try { code = process.ExitCode; }
             catch (InvalidOperationException) { }
             catch (Win32Exception) { }
+            recoveredBirth = 0;
+            try { Microsoft.Win32.Registry.SetValue(RunKey, "Process", ""); } catch (Exception) { }
             running = null;
             runningFolder = null;
             opened = closing = false;
@@ -1816,7 +1852,7 @@ namespace FuzzyMacroLauncher
             remoteChoice.Items.Clear();
             foreach (var item in instances) remoteChoice.Items.Add(item.Name);
             remoteChoice.SelectedIndex = list.SelectedIndex;
-            remoteNote.Text = SelectedRuns ? "Close this instance before pairing. Access changes apply while running." : "Revoke pairing from Manage on the dashboard.";
+            remoteNote.Text = SelectedRuns ? "Close this instance before pairing. Access changes apply while running." : "Revoke pairing from Devices on the dashboard.";
             try
             {
                 var data = File.Exists(AccessPath) ? new System.Web.Script.Serialization.JavaScriptSerializer()

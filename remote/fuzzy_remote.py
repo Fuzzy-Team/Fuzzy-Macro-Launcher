@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 
 SERVICE = "Fuzzy Remote"
-USER_AGENT = "Fuzzy-Remote-Launcher/0.1.0"
+USER_AGENT = "Fuzzy-Remote-Launcher/0.7.0"
 API = "https://api.fuzzymacro.com"
 LOCAL = "http://127.0.0.1:8787"
 STATES = {0: "stopping", 1: "starting", 2: "running", 3: "ready",
@@ -92,6 +92,11 @@ def execute(gui, msg, seen):
             subprocess.check_call(["/usr/bin/open", url])
         else:
             os.startfile(url)
+        return True
+    if msg["action"] == "stream-rotate":
+        if getattr(gui, "remoteProtocol", 0) < 2:
+            return False
+        gui.remoteStreamControl.put({"action": "rotate"})
         return True
     if msg["action"] in ("stream-start", "stream-stop"):
         control = getattr(gui, "remoteStreamControl", None)
@@ -248,6 +253,30 @@ def computer_info(instance):
         return {}
 
 
+def metadata(gui=None):
+    info = {"launcher": "0.7.0", "platform": sys.platform}
+    if gui:
+        info.update(protocol=getattr(gui, "remoteProtocol", 1),
+                    video=hasattr(gui, "remoteStreamControl"),
+                    charts=Path("modules/reports/interactive.py").is_file())
+        try:
+            info["macro"] = Path("webapp/version.txt").read_text().strip()[:24]
+        except OSError:
+            pass
+    return info
+
+
+def task_info(gui):
+    try:
+        presence = str(gui.remotePresence.value or "")
+        data = json.loads(presence[3:]) if presence.startswith("rp:") else {}
+        key = str(gui.remoteStatus.value or "")
+        task = data.get("task") or data.get("activity") or key.replace("_", " ").capitalize()
+        return {"task": str(task)[:60], "field": str(data.get("field") or "")[:48]}
+    except Exception:
+        return {}
+
+
 def serve(gui, sock, seen, instance=None):
     info = computer_info(instance)
     import websocket
@@ -259,17 +288,26 @@ def serve(gui, sock, seen, instance=None):
     result = {}
     updates = None
     last_stream = None
+    details = metadata(gui)
+    activity = {}
+    checked = 0
     while time.monotonic() - received < 100:
         state = STATES.get(gui.run.value, "unknown")
         policy = access(instance)
         stream = stream_url() if policy["stream"] else None
         if policy != last_policy and updates:
             updates = LiveUpdates()
-        if result or policy != last_policy or stream != last_stream or previous != state or time.monotonic() - sent >= (50 if state in ("ready", "paused") else 25):
+        changed = False
+        if time.monotonic() >= checked or policy != last_policy:
+            checked = time.monotonic() + 5
+            current = task_info(gui) if policy["activity"] else {}
+            changed = activity != current
+            activity = current
+        if changed or result or policy != last_policy or stream != last_stream or previous != state or time.monotonic() - sent >= (50 if state in ("ready", "paused") else 25):
             last_policy = policy
             last_stream = stream
-            frame = dict(state=state, policy=policy, live=True, stream=stream, **result)
-            if previous is None and len(json.dumps(dict(frame, **info))) <= 512:
+            frame = dict(state=state, policy=policy, live=True, stream=stream, details={**details, **activity}, **result)
+            if previous is None and len(json.dumps(dict(frame, **info))) <= 1536:
                 frame.update(info)
             sock.send(json.dumps(frame))
             previous, sent, result = state, time.monotonic(), {}
@@ -373,7 +411,7 @@ def monitor_instance(instance, parent):
                     policy = access(instance)
                     if last_policy != policy or time.monotonic() - sent > 25:
                         last_policy = policy
-                        sock.send(json.dumps(dict(state="closed", policy=policy, **(computer_info(instance) if not sent else {}))))
+                        sock.send(json.dumps(dict(state="closed", details=metadata(), policy=policy, **(computer_info(instance) if not sent else {}))))
                         sent = time.monotonic()
                     try:
                         data = sock.recv()
@@ -387,6 +425,16 @@ def monitor_instance(instance, parent):
                     now = time.time() * 1000
                     ok = (access(instance)["controls"] and msg.get("action") == "launch" and msg["request"] not in seen
                           and now < msg.get("expires", 0) <= now + 30000)
+                    busy = False
+                    if ok:
+                        for sibling in instance.parent.glob("*/remote-macro.pid"):
+                            try:
+                                if sibling.parent != instance and alive(sibling.read_text().strip()):
+                                    busy = True
+                                    ok = False
+                                    break
+                            except OSError:
+                                continue
                     if ok:
                         seen.append(msg["request"])
                         name = json.loads((instance / "instance.json").read_text()).get("name", instance.name)
@@ -395,7 +443,7 @@ def monitor_instance(instance, parent):
                             subprocess.check_call(["/usr/bin/open", url])
                         else:
                             os.startfile(url)
-                    sock.send(json.dumps(dict(state="closed", policy=access(instance), request=msg["request"], ok=ok)))
+                    sock.send(json.dumps(dict(state="closed", details=metadata(), policy=access(instance), request=msg["request"], busy=busy, ok=ok)))
                     if ok:
                         break
             finally:
