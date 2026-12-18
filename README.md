@@ -23,3 +23,21 @@ Get the latest zip from the [releases page](https://github.com/Fuzzy-Team/Fuzzy-
 `compat.json` lists versions of the macro that can't work on a Mac, like 1.4.0 and older on macOS 27.3. The Mac launcher warns before launching one and in Health Check. It reads the copy on `main`, so a new entry reaches people without a launcher release, and the app carries the list it was built with.
 
 Pushing a `v*` tag builds both apps and publishes them as a release.
+
+## Remote control
+
+The app includes the Fuzzy Remote bridge on macOS and Windows. Launch prepares it automatically in the selected Python environment, including after Repair Environment. The first launch needs internet access to download missing cryptography, WebSocket and secure credential storage libraries. Later launches work offline once those libraries are installed. If setup fails, Launch reports an error and can be retried.
+
+To pair an instance, sign in at https://dashboard.fuzzymacro.com and select Pair device. On macOS, run the following command, replacing the path with the Launcher instance folder.
+
+```sh
+~/fuzzy-macro-env/bin/python -s -m fuzzy_remote "/path/to/instance"
+```
+
+On Windows, use PowerShell.
+
+```powershell
+& "$HOME\fuzzy-macro-env\Scripts\python.exe" -s -m fuzzy_remote "C:\path\to\instance"
+```
+
+Enter a device name and the one-time code when prompted, then relaunch the instance. Keys stay in macOS Keychain or Windows Credential Manager. Remote controls operate an open Macro instance. Use Revoke on the dashboard to disconnect it.

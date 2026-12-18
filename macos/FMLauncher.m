@@ -1462,6 +1462,13 @@ NSArray<NSString *> *FMRunLines(NSDictionary *run, BOOL runningNow) {
         return nil;
     }
 
+    NSString *installer = [[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"remote"] stringByAppendingPathComponent:@"install.py"];
+    progress(-1, @"Preparing Remote");
+    if (![fm fileExistsAtPath:installer] || !FMRun(python, @[@"-s", installer], error)) {
+        if (error && !*error) *error = FMError(@"Remote setup failed. Check your internet connection and try Launch again.");
+        return nil;
+    }
+
     // Older versions need extra libraries on PYTHONPATH. An environment set up for such a version can have
     // them already, which the module check finds.
     NSMutableArray *folders = [NSMutableArray array];

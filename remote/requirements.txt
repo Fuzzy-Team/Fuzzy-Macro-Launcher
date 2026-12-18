@@ -1,0 +1,4 @@
+cryptography>=43
+websocket-client>=1.6
+keyring>=23
+certifi

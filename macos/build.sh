@@ -21,6 +21,9 @@ clang -arch arm64 -mmacosx-version-min=11.0 "${FLAGS[@]}" "${SOURCES[@]}" -o "$O
 lipo -create "$OUT/x86_64" "$OUT/arm64" -output "$APP/Contents/MacOS/$NAME"
 rm "$OUT/x86_64" "$OUT/arm64"
 
+mkdir -p "$APP/Contents/Resources/remote"
+cp "$ROOT/remote/"*.py "$ROOT/remote/requirements.txt" "$APP/Contents/Resources/remote/"
+
 mkdir -p "$APP/Contents/Resources/Fonts"
 cp "$ROOT"/assets/fonts/*.ttf "$ROOT/assets/fonts/OFL.txt" "$APP/Contents/Resources/Fonts/"
 # The warnings the launcher starts with. It fetches the newest list from GitHub when it can.

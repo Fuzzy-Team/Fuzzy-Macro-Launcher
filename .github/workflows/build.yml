@@ -18,6 +18,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: macos/build.sh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      - name: Check bundled Remote setup
+        run: |
+          python -m venv "$RUNNER_TEMP/remote-env"
+          python="$RUNNER_TEMP/remote-env/bin/python"
+          installer="build/macos/Fuzzy Macro Launcher.app/Contents/Resources/remote/install.py"
+          "$python" -s "$installer"
+          "$python" -s -c "import fuzzy_remote; assert fuzzy_remote.USER_AGENT.startswith('Fuzzy-Remote-Launcher/')"
+          PIP_NO_INDEX=1 "$python" -s "$installer"
       - uses: actions/upload-artifact@v4
         with:
           name: macos
@@ -28,11 +39,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: dotnet build windows -c Release -o build/windows
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check bundled Remote setup
+        shell: pwsh
+        run: |
+          python -m venv "$env:RUNNER_TEMP/remote-env"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $python = "$env:RUNNER_TEMP/remote-env/Scripts/python.exe"
+          & $python -s build/windows/remote/install.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -s -c "import fuzzy_remote; assert fuzzy_remote.USER_AGENT.startswith('Fuzzy-Remote-Launcher/')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PIP_NO_INDEX = "1"
+          & $python -s build/windows/remote/install.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - shell: pwsh
         run: |
           $version = Get-Content VERSION
           New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path "build/windows/Fuzzy Macro Launcher.exe", "build/windows/Fuzzy Macro Launcher.exe.config" -DestinationPath "dist/Fuzzy-Macro-Launcher-$version-Windows.zip"
+          Compress-Archive -Path "build/windows/Fuzzy Macro Launcher.exe", "build/windows/Fuzzy Macro Launcher.exe.config", "build/windows/remote" -DestinationPath "dist/Fuzzy-Macro-Launcher-$version-Windows.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: windows

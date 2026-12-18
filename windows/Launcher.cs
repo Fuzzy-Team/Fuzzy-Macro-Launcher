@@ -1664,6 +1664,11 @@ namespace FuzzyMacroLauncher
                 throw new LauncherException(broken);
             }
 
+            var installer = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "remote", "install.py");
+            progress(-1, "Preparing Remote");
+            if (!File.Exists(installer) || Output(python, "-s \"" + installer + "\"") == null)
+                throw new LauncherException("Remote setup failed. Check your internet connection and try Launch again.");
+
             // Older versions need extra libraries on PYTHONPATH. An environment set up for such a version can have
             // them already, which the module check finds.
             object addons;

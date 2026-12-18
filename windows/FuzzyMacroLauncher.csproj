@@ -20,6 +20,7 @@
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>
+    <Content Include="..\remote\*.py;..\remote\requirements.txt" Link="remote\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <EmbeddedResource Include="..\assets\fonts\*.ttf" LogicalName="%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup>
