@@ -73,6 +73,8 @@ static NSMenuItem *FMItem(NSString *title, SEL action, NSString *key) {
     if (![self.controller stayOpen] || ![NSProcessInfo.processInfo.arguments containsObject:@"--login"]) {
         [self.controller showWindow:nil];
         [NSApp activateIgnoringOtherApps:YES];
+    } else {
+        [self.controller runInMenuBar];
     }
     if (_pendingLink) [self.controller openLink:_pendingLink];
     _pendingLink = nil;

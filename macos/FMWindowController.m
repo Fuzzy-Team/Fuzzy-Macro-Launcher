@@ -103,7 +103,7 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
 - (void)didAddSubview:(NSView *)view { [super didAddSubview:view]; [self recolor]; }
 @end
 
-@interface FMWindowController () <NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate, NSTextFieldDelegate>
+@interface FMWindowController () <NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate, NSTextFieldDelegate, NSWindowDelegate>
 @end
 
 @implementation FMWindowController {
@@ -133,6 +133,8 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     BOOL _updatingLauncher;
     // The macro's state in the menu bar, when that's turned on.
     NSStatusItem *_statusItem;
+    // Closed with Stay open in the background on: no Dock icon, and the menu bar item shows whatever its setting.
+    BOOL _menuBarOnly;
     // Search and errors-only over the log. _logRaw is the log's text before they apply.
     NSSearchField *_logSearch;
     NSButton *_errorsOnly;
@@ -211,6 +213,7 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     if ((self = [super initWithWindow:window])) {
         _launcher = [FMLauncher new];
         window.releasedWhenClosed = NO;
+        window.delegate = self;
         window.title = @"Fuzzy Macro Launcher";
         window.titleVisibility = NSWindowTitleHidden;
         window.titlebarAppearsTransparent = YES;
@@ -1256,6 +1259,27 @@ static BOOL FMIsCommitHash(NSString *text) {
     return [_launcher boolSetting:@"stayOpen" fallback:NO];
 }
 
+- (void)runInMenuBar {
+    _menuBarOnly = YES;
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    [self updateStatusItem];
+}
+
+// Closing the window with Stay open in the background on leaves the launcher in the menu bar.
+- (void)windowWillClose:(NSNotification *)notification {
+    if (![self stayOpen] || _updatingLauncher) return;
+    [self runInMenuBar];
+}
+
+- (void)showWindow:(id)sender {
+    if (_menuBarOnly) {
+        _menuBarOnly = NO;
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        [self updateStatusItem];
+    }
+    [super showWindow:sender];
+}
+
 - (BOOL)shouldQuit {
     if (!_task || _updatingLauncher) return YES;
     NSAlert *alert = FMAlert();
@@ -1957,7 +1981,7 @@ static BOOL FMIsCommitHash(NSString *text) {
 
 // What the macro is doing, in the menu bar: a dot that's green when it's running and honey while it changes.
 - (void)updateStatusItem {
-    if (![self menuBarOn]) {
+    if (![self menuBarOn] && !_menuBarOnly) {
         if (_statusItem) [[NSStatusBar systemStatusBar] removeStatusItem:_statusItem];
         _statusItem = nil;
         return;
