@@ -118,7 +118,6 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     BOOL _scanning;
     // Profiles and how instances share them, over the instance's side of the window while it shows.
     FMProfilesView *_profilesPage;
-    NSPopUpButton *_remoteChoice;
     NSView *_remotePage;
     FMButton *_remoteButton, *_pairButton;
     NSArray<NSButton *> *_permissions;
@@ -396,10 +395,6 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     _settingsPage.menuBarOn = ^BOOL { return [weakSelf menuBarOn]; };
     _settingsPage.toggleMenuBar = ^{ [weakSelf toggleMenuBar:nil]; };
     [content addSubview:_settingsPage];
-    _remoteChoice = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
-    _remoteChoice.target = self;
-    _remoteChoice.action = @selector(changeRemoteInstance:);
-    [_remoteChoice.widthAnchor constraintEqualToConstant:320].active = YES;
     _remoteTitle = FMLabel(@"Remote Access", 22, @"SemiBold", FMText);
     _remoteNote = FMLabel(@"", 12, @"Regular", FMDim);
     _viewerIDs = [NSTextField new];
@@ -420,7 +415,6 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     }
     _remotePage = FMPanel(FMBackground);
     NSStackView *stack = [NSStackView stackViewWithViews:@[_remoteTitle,
-        _remoteChoice,
         boxes[0], boxes[1], boxes[2], boxes[3],
         FMLabel(@"Read-only viewers · up to five Discord IDs can see status", 13, @"Medium", FMText),
         _viewerIDs, boxes[4], actions, _remoteNote]];
@@ -626,10 +620,9 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     _addButton.enabled = supported && !_busy && _setup.hidden;
     _profilesButton.enabled = _settingsButton.enabled = supported && _setup.hidden;
     _profilesButton.selected = !_profilesPage.hidden;
-    _remoteChoice.enabled = !_busy;
     _remoteButton.enabled = supported && instance && _setup.hidden && !_busy;
     _remoteButton.selected = !_remotePage.hidden;
-    _pairButton.enabled = instance && !_busy && ![self selectedRuns];
+    _pairButton.enabled = _instances.count > 0 && !_busy;
     _settingsButton.selected = !_settingsPage.hidden;
     [_table enumerateAvailableRowViewsUsingBlock:^(FMRowView *row, NSInteger index) { row.muted = !pages; }];
     _profilesPage.busy = _settingsPage.busy = _busy;
@@ -1445,21 +1438,13 @@ static BOOL FMIsCommitHash(NSString *text) {
 }
 
 - (NSString *)remoteAccessPath {
-    return [[self selected].path stringByAppendingPathComponent:@"remote-access.json"];
-}
-
-- (void)changeRemoteInstance:(id)sender {
-    if (!_busy && _remoteChoice.indexOfSelectedItem >= 0)
-        [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:_remoteChoice.indexOfSelectedItem] byExtendingSelection:NO];
+    return [[_launcher.root stringByAppendingPathComponent:@"instances"] stringByAppendingPathComponent:@"remote-access.json"];
 }
 
 - (void)showRemote:(id)sender {
     if (![self selected]) return;
     _profilesPage.hidden = _settingsPage.hidden = YES;
     _remotePage.hidden = NO;
-    [_remoteChoice removeAllItems];
-    for (FMInstance *item in _instances) [_remoteChoice addItemWithTitle:item.name];
-    [_remoteChoice selectItemAtIndex:_table.selectedRow];
     NSData *data = [NSData dataWithContentsOfFile:self.remoteAccessPath];
     NSDictionary *policy = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     if (![policy isKindOfClass:NSDictionary.class]) policy = nil;
@@ -1467,7 +1452,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     for (NSUInteger i = 0; i < keys.count; i++)
         _permissions[i].state = (data ? [policy[keys[i]] boolValue] : i < 3) ? NSControlStateValueOn : NSControlStateValueOff;
     _viewerIDs.stringValue = [policy[@"viewers"] isKindOfClass:NSArray.class] ? [policy[@"viewers"] componentsJoinedByString:@", "] : @"";
-    _remoteNote.stringValue = [self selectedRuns] ? @"Close this instance before pairing. Access changes apply while running." : @"Revoke pairing from Devices on the dashboard.";
+    _remoteNote.stringValue = [self selectedRuns] ? @"Pairing and access apply to every instance on this computer, including running ones." : @"Pairing and access apply to every instance on this computer. Revoke a computer from Devices on the dashboard.";
     [self refresh];
 }
 
@@ -1490,21 +1475,20 @@ static BOOL FMIsCommitHash(NSString *text) {
 }
 
 - (void)pairRemote:(id)sender {
-    FMInstance *instance = [self selected];
+    FMInstance *instance = [self selected] ?: _instances.firstObject;
+    if (!instance) return;
     NSAlert *alert = FMAlert();
-    alert.messageText = @"Pair Remote";
-    alert.informativeText = @"Sign in and choose Pair device. Only use a code from your own dashboard. Pairing replaces this instance’s previous key.";
+    alert.messageText = @"Pair this computer";
+    alert.informativeText = @"Sign in and choose Pair computer. Only use a code from your own dashboard. Every instance on this computer will appear on the dashboard. Pairing again replaces this computer’s previous key.";
     [alert addButtonWithTitle:@"Pair"];
     [alert addButtonWithTitle:@"Cancel"];
-    NSView *form = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 350, 166)];
+    NSView *form = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 350, 104)];
     FMButton *open = [[FMButton alloc] initWithTitle:@"Open Dashboard" style:FMButtonQuiet target:self action:@selector(openRemoteDashboard:)];
-    open.frame = NSMakeRect(0, 130, 175, 36);
+    open.frame = NSMakeRect(0, 68, 175, 36);
     [form addSubview:open];
-    NSTextField *name = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 68, 350, 26)];
-    name.stringValue = instance.name;
     NSSecureTextField *code = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 6, 350, 26)];
-    for (NSTextField *field in @[name, code]) {
-        NSString *title = field == name ? @"Device name" : @"Pairing code";
+    for (NSTextField *field in @[code]) {
+        NSString *title = @"Pairing code";
         NSTextField *label = [NSTextField labelWithString:title];
         label.frame = NSMakeRect(0, NSMaxY(field.frame) + 4, 350, 20);
         [form addSubview:label];
@@ -1516,20 +1500,19 @@ static BOOL FMIsCommitHash(NSString *text) {
     alert.window.initialFirstResponder = code;
     NSCharacterSet *space = NSCharacterSet.whitespaceAndNewlineCharacterSet;
     while ([alert runModal] == NSAlertFirstButtonReturn) {
-        NSString *device = [name.stringValue stringByTrimmingCharactersInSet:space];
         NSString *token = [code.stringValue stringByTrimmingCharactersInSet:space];
-        if (!device.length || device.length > 48 || token.length != 32) {
-            alert.informativeText = @"Enter a device name up to 48 characters and a 32-character pairing code.";
+        if (token.length != 32) {
+            alert.informativeText = @"Enter the 32-character pairing code.";
             continue;
         }
-        NSData *input = [NSJSONSerialization dataWithJSONObject:@{@"name":device, @"code":token} options:0 error:nil];
+        NSData *input = [NSJSONSerialization dataWithJSONObject:@{@"code":token} options:0 error:nil];
         [self work:^BOOL(FMProgress progress, NSError **error) {
             NSString *python = [self->_launcher pythonFor:instance replaceEnvironment:NO addonPath:NULL progress:progress error:error];
             if (!python) return NO;
             progress(-1, @"Pairing Remote…");
             NSTask *task = [NSTask new];
             task.launchPath = python;
-            task.arguments = @[@"-I", @"-m", @"fuzzy_remote", @"--launcher-pair", instance.path];
+            task.arguments = @[@"-I", @"-m", @"fuzzy_remote", @"--launcher-pair", [self->_launcher.root stringByAppendingPathComponent:@"instances"]];
             NSPipe *request = [NSPipe pipe], *response = [NSPipe pipe];
             task.standardInput = request;
             task.standardOutput = response;
@@ -1549,7 +1532,7 @@ static BOOL FMIsCommitHash(NSString *text) {
             if (error) *error = [NSError errorWithDomain:@"Remote" code:1 userInfo:@{NSLocalizedDescriptionKey:message.length ? message : @"Could not pair Remote. Check Keychain access and try again."}];
             return NO;
         } done:^(BOOL ok) {
-            if (ok) self->_remoteNote.stringValue = @"Remote paired. Launch this instance to connect.";
+            if (ok) self->_remoteNote.stringValue = @"Computer paired. Its instances appear on the dashboard.";
         }];
         return;
     }
@@ -1912,7 +1895,8 @@ static BOOL FMIsCommitHash(NSString *text) {
     if (action == @selector(openFolder:) || action == @selector(healthCheck:) || action == @selector(runHistory:) || action == @selector(schedule:) ||
         action == @selector(copyStartLink:) || action == @selector(backUp:)) return ready;
     // The rest change the instance, so they wait for its macro to close.
-    if (action == @selector(pairRemote:) || action == @selector(duplicate:) || action == @selector(changeVersion:) || action == @selector(updateFromCommit:) ||
+    if (action == @selector(pairRemote:)) return _instances.count > 0;
+    if (action == @selector(duplicate:) || action == @selector(changeVersion:) || action == @selector(updateFromCommit:) ||
         action == @selector(goBack:) || action == @selector(repair:) || action == @selector(rename:) || action == @selector(delete:)) return ready && ![self selectedRuns];
     return YES;
 }

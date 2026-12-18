@@ -35,7 +35,6 @@ namespace FuzzyMacroLauncher
         readonly FlowLayoutPanel remotePage;
         readonly Label remoteTitle, remoteNote;
         readonly TextBox viewerIDs;
-        readonly ComboBox remoteChoice;
         readonly string[] remoteKeys = { "controls", "stream", "reports", "activity", "shareReports" };
         readonly List<CheckBox> permissions = new List<CheckBox>();
         readonly FlatButton play;
@@ -357,10 +356,7 @@ namespace FuzzyMacroLauncher
                 WrapContents = false, Padding = new Padding(34,36,24,20), BackColor = Theme.Background, ForeColor = Theme.Text, Visible = false };
             remoteTitle = new Label { AutoSize = true, Font = Theme.Type("SemiBold", 18) };
             remotePage.Controls.Add(remoteTitle);
-            remoteChoice = new ComboBox { Width = 320, DropDownStyle = ComboBoxStyle.DropDownList };
-            remoteChoice.SelectionChangeCommitted += (s,e) => list.SelectedIndex = remoteChoice.SelectedIndex;
-            remotePage.Controls.Add(remoteChoice);
-            viewerIDs = new TextBox { Width = 450 };
+                        viewerIDs = new TextBox { Width = 450 };
             foreach (string caption in new[] { "Allow remote controls", "Show live stream to owner", "Share interactive reports",
                 "Show recent Macro logs to owner", "Let viewers read shared reports" })
             {
@@ -600,9 +596,8 @@ namespace FuzzyMacroLauncher
             addButton.Enabled = !busy;
             profilesButton.Selected = profilesPage.Visible;
             remoteButton.Selected = remotePage.Visible;
-            remoteChoice.Enabled = !busy;
             remoteButton.Enabled = instance != null && !busy;
-            pairButton.Enabled = instance != null && !busy && !SelectedRuns;
+            pairButton.Enabled = instances.Count > 0 && !busy;
             settingsButton.Selected = settingsPage.Visible;
             profilesPage.Busy = settingsPage.Busy = busy;
             list.Enabled = !busy;
@@ -1873,7 +1868,7 @@ namespace FuzzyMacroLauncher
             }
         }
 
-        string AccessPath { get { return Path.Combine(Selected.Path, "remote-access.json"); } }
+        string AccessPath { get { return Path.Combine(launcher.Root, "instances", "remote-access.json"); } }
 
         void ShowRemote()
         {
@@ -1882,10 +1877,7 @@ namespace FuzzyMacroLauncher
             remotePage.BringToFront();
             remotePage.Visible = true;
             remoteTitle.Text = "Remote Access";
-            remoteChoice.Items.Clear();
-            foreach (var item in instances) remoteChoice.Items.Add(item.Name);
-            remoteChoice.SelectedIndex = list.SelectedIndex;
-            remoteNote.Text = SelectedRuns ? "Close this instance before pairing. Access changes apply while running." : "Revoke pairing from Devices on the dashboard.";
+            remoteNote.Text = SelectedRuns ? "Pairing and access apply to every instance on this computer, including running ones." : "Pairing and access apply to every instance on this computer. Revoke a computer from Devices on the dashboard.";
             try
             {
                 var data = File.Exists(AccessPath) ? new System.Web.Script.Serialization.JavaScriptSerializer()
@@ -1927,11 +1919,12 @@ namespace FuzzyMacroLauncher
 
         void PairRemote()
         {
-            var instance = Selected;
+            var instance = Selected ?? instances.FirstOrDefault();
+            if (instance == null) return;
             string payload;
             using (var dialog = new Form
             {
-                Text = "Pair Remote", Font = Font, FormBorderStyle = FormBorderStyle.FixedDialog,
+                Text = "Pair this computer", Font = Font, FormBorderStyle = FormBorderStyle.FixedDialog,
                 MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false,
                 StartPosition = FormStartPosition.CenterParent, AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(12)
@@ -1939,14 +1932,11 @@ namespace FuzzyMacroLauncher
             {
                 var layout = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
                 layout.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(360, 0),
-                    Text = "Sign in and choose Pair device. Only use a code from your own dashboard. Pairing replaces this instance’s previous key." });
+                    Text = "Sign in and choose Pair computer. Only use a code from your own dashboard. Every instance on this computer will appear on the dashboard. Pairing again replaces this computer’s previous key." });
                 var open = new FlatButton("Open Dashboard", ButtonKind.Quiet) { Size = new Size(180, 38) };
                 open.Click += (sender, e) => Process.Start("https://dashboard.fuzzymacro.com/");
                 layout.Controls.Add(open);
-                var name = new TextBox { Width = 360, Text = instance.Name };
                 var code = new TextBox { Width = 360, UseSystemPasswordChar = true };
-                layout.Controls.Add(new Label { AutoSize = true, Text = "Device name" });
-                layout.Controls.Add(name);
                 layout.Controls.Add(new Label { AutoSize = true, Text = "Pairing code" });
                 layout.Controls.Add(code);
                 var pair = new FlatButton("Pair", ButtonKind.Primary) { DialogResult = DialogResult.OK, Size = new Size(110, 38) };
@@ -1963,17 +1953,17 @@ namespace FuzzyMacroLauncher
                 while (true)
                 {
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                    if (name.Text.Trim().Length > 0 && name.Text.Trim().Length <= 48 && code.Text.Trim().Length == 32) break;
-                    MessageBox.Show(this, "Enter a device name up to 48 characters and a 32-character pairing code.", "Pair Remote");
+                    if (code.Text.Trim().Length == 32) break;
+                    MessageBox.Show(this, "Enter the 32-character pairing code.", "Pair Remote");
                 }
-                payload = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new { name = name.Text.Trim(), code = code.Text.Trim() });
+                payload = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new { code = code.Text.Trim() });
             }
             Work(report =>
             {
                 string addon;
                 var python = launcher.PythonFor(instance, false, report, out addon);
                 report(-1, "Pairing Remote…");
-                var info = new ProcessStartInfo(python, "-I -m fuzzy_remote --launcher-pair \"" + instance.Path + "\"")
+                var info = new ProcessStartInfo(python, "-I -m fuzzy_remote --launcher-pair \"" + Path.Combine(launcher.Root, "instances") + "\"")
                 {
                     UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true
                 };
@@ -1988,7 +1978,7 @@ namespace FuzzyMacroLauncher
                 }
             }, ok =>
             {
-                if (ok) remoteNote.Text = "Remote paired. Launch this instance to connect.";
+                if (ok) remoteNote.Text = "Computer paired. Its instances appear on the dashboard.";
             });
         }
 

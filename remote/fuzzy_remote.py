@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 
 SERVICE = "Fuzzy Remote"
-USER_AGENT = "Fuzzy-Remote-Launcher/0.7.3"
+USER_AGENT = "Fuzzy-Remote-Launcher/0.7.4"
 API = "https://api.fuzzymacro.com"
 LOCAL = "http://127.0.0.1:8787"
 STATES = {0: "stopping", 1: "starting", 2: "running", 3: "ready",
@@ -50,13 +50,45 @@ def encode(data):
     return base64.b64encode(data).decode()
 
 
-def pair(base, code, name):
+def pair(base, code, name, host=False):
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
     key = ec.generate_private_key(ec.SECP256R1())
     pub = key.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
-    result = post(base + "/api/device/pair", name=name, code=code, pub=encode(pub))
+    extra = {"host": "yes"} if host else {}
+    result = post(base + "/api/device/pair", name=name, code=code, pub=encode(pub), **extra)
     return dict(base=base, id=result["id"], secret=hex(key.private_numbers().private_value))
+
+
+def instance_credentials(instance):
+    """Sign this instance in with the computer's key and return its connection record."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec, utils
+    store = vault()
+    raw = store.get_password(SERVICE, account(instance.parent))
+    if not raw:
+        return None
+    record = json.loads(raw)
+    try:
+        name = json.loads((instance / "instance.json").read_text(encoding="utf-8-sig")).get("name") or instance.name
+    except (OSError, ValueError, AttributeError):
+        name = instance.name
+    name, key_name, stamp = str(name).strip()[:48] or instance.name[:48], instance.name[:64], str(int(time.time() * 1000))
+    key = ec.derive_private_key(int(record["secret"], 16), ec.SECP256R1())
+    sig = key.sign(f"fuzzy-v1:instance:{record['id']}:{key_name}:{name}:{stamp}".encode(), ec.ECDSA(hashes.SHA256()))
+    proof = encode(b"".join(n.to_bytes(32, "big") for n in utils.decode_dss_signature(sig)))
+    try:
+        result = post(f"{record['base']}/api/device/host/{record['id']}/instance",
+                      instance=key_name, name=name, ts=stamp, proof=proof)
+    except urllib.error.HTTPError as error:
+        if error.code == 403:
+            try:
+                store.delete_password(SERVICE, account(instance.parent))
+            except Exception:
+                pass
+            return None
+        raise
+    return dict(base=record["base"], id=result["id"], secret=record["secret"])
 
 
 def connect(base, id, secret):
@@ -127,7 +159,7 @@ def access(instance):
     if not instance:
         return defaults
     try:
-        data = json.loads((instance / "remote-access.json").read_text(encoding="utf-8-sig"))
+        data = json.loads((instance.parent / "remote-access.json").read_text(encoding="utf-8-sig"))
         viewers = data["viewers"]
         if not isinstance(viewers, list) or len(viewers) > 5 or not all(re.fullmatch(r"[0-9]{15,22}", v) for v in viewers):
             raise ValueError()
@@ -227,8 +259,19 @@ def report_reply(msg):
     return json.dumps({"report": msg["report"], "payload": None})
 
 
-def computer_info(instance):
+def computer_name():
     import socket
+    name = socket.gethostname().split(".")[0]
+    if sys.platform == "darwin":
+        try:
+            name = subprocess.check_output(["/usr/sbin/scutil", "--get", "ComputerName"],
+                                           timeout=2).decode().strip() or name
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    return name[:48]
+
+
+def computer_info(instance):
     import uuid
     if not instance:
         return {}
@@ -241,20 +284,13 @@ def computer_info(instance):
             except FileExistsError:
                 pass
         identity = uuid.UUID(hex=path.read_text(encoding="ascii")).hex
-        name = socket.gethostname().split(".")[0]
-        if sys.platform == "darwin":
-            try:
-                name = subprocess.check_output(["/usr/sbin/scutil", "--get", "ComputerName"],
-                                               timeout=2).decode().strip() or name
-            except (OSError, ValueError, subprocess.SubprocessError):
-                pass
-        return {"machine": identity, "computer": name[:48]}
+        return {"machine": identity, "computer": computer_name()}
     except (OSError, ValueError):
         return {}
 
 
 def metadata(gui=None):
-    info = {"launcher": "0.7.3", "platform": sys.platform, "update": True}
+    info = {"launcher": "0.7.4", "platform": sys.platform, "update": True}
     if gui:
         info.update(protocol=getattr(gui, "remoteProtocol", 1),
                     video=hasattr(gui, "remoteStreamControl"),
@@ -348,10 +384,10 @@ def worker(path):
     delay = 2
     while True:
         try:
-            raw = vault().get_password(SERVICE, account(path))
-            if not raw:
+            record = instance_credentials(Path(path).parent)
+            if not record:
                 return
-            sock = connect(**json.loads(raw))
+            sock = connect(**record)
             try:
                 delay = 2
                 serve(gui, sock, seen, Path(path).parent)
@@ -398,11 +434,11 @@ def monitor_instance(instance, parent):
             if pidfile.exists() and alive(pidfile.read_text().strip()):
                 time.sleep(2)
                 continue
-            raw = vault().get_password(SERVICE, account(instance / "run_state"))
-            if not raw:
+            record = instance_credentials(instance)
+            if not record:
                 time.sleep(10)
                 continue
-            sock = connect(**json.loads(raw))
+            sock = connect(**record)
             try:
                 sock.settimeout(2)
                 sent = 0
@@ -459,6 +495,11 @@ def monitor_instance(instance, parent):
 def monitor(root, parent):
     subprocess.check_call([sys.executable, "-s", str(Path(__file__).with_name("install.py"))])
     threads = {}
+    for instance in root.iterdir():
+        try:
+            vault().delete_password(SERVICE, account(instance / "run_state"))
+        except Exception:
+            pass
     while alive(parent):
         for instance in root.iterdir():
             if instance.is_dir() and (instance not in threads or not threads[instance].is_alive()):
@@ -475,18 +516,19 @@ def attach():
         threading.Thread(target=worker, args=(path,), daemon=True, name="fuzzy-remote").start()
 
 
-def launcher_pair(instance):
+def launcher_pair(root):
     try:
         data = json.loads(sys.stdin.buffer.read(4096).decode("utf-8"))
-        name, code = data["name"].strip(), data["code"].strip()
+        code = data["code"].strip()
+        name = (data.get("name") or "").strip() or computer_name()
         if not name or len(name) > 48 or len(code) != 32 or any(c not in "0123456789abcdef" for c in code):
-            return "Enter a device name and the 32-character code from Pair device."
+            return "Enter the 32-character code from Pair computer."
         store = vault()
-        slot = account(instance / "run_state")
-        record = pair(API, code, name)
+        slot = account(root)
+        record = pair(API, code, name, host=True)
     except urllib.error.HTTPError as error:
         if error.code == 409:
-            return "Device limit reached. Revoke an unused device and get a new code."
+            return "Device limit reached. Revoke an unused computer and get a new code."
         if error.code == 429:
             return "Too many attempts. Wait a minute and get a new code."
         if error.code == 503:
@@ -503,7 +545,7 @@ def launcher_pair(instance):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("instance", type=Path, help="Launcher instance folder containing run_state")
+    parser.add_argument("instance", type=Path, help="Launcher instances folder")
     parser.add_argument("--monitor", type=int)
     parser.add_argument("--local", action="store_true")
     parser.add_argument("--launcher-pair", action="store_true", help=argparse.SUPPRESS)
@@ -520,11 +562,11 @@ if __name__ == "__main__":
         monitor(args.instance, args.monitor)
         sys.exit(0)
     store = vault()
-    slot = account(args.instance / "run_state")
+    slot = account(args.instance)
     if args.forget:
         store.delete_password(SERVICE, slot)
     else:
-        name = input("Device name: ").strip()
-        record = pair(LOCAL if args.local else API, getpass.getpass("Pairing code: ").strip(), name)
+        name = input("Computer name: ").strip() or computer_name()
+        record = pair(LOCAL if args.local else API, getpass.getpass("Pairing code: ").strip(), name, host=True)
         store.set_password(SERVICE, slot, json.dumps(record))
-        print("Paired. Relaunch the instance from Launcher.")
+        print("Paired. Every instance on this computer now appears on the dashboard.")
