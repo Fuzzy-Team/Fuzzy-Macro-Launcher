@@ -1,32 +1,52 @@
-BSD 3-Clause License
+Fuzzy Macro Launcher Source-Available License
 
-Copyright (c) 2026, Fuzzy Team
+Copyright (c) 2026 Fuzzy Team. All rights reserved, except as granted below.
 
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
+1. What you may do
 
-1. Redistributions of source code must retain the above copyright notice, this
-   list of conditions and the following disclaimer.
+   a. View, read and study the source code.
+   b. Download and run the official release builds of Fuzzy Macro Launcher for
+      your own use.
 
-2. Redistributions in binary form must reproduce the above copyright notice,
-   this list of conditions and the following disclaimer in the documentation
-   and/or other materials provided with the distribution.
+2. What you may not do
 
-3. Neither the name of the copyright holder nor the names of its
-   contributors may be used to endorse or promote products derived from
-   this software without specific prior written permission.
+   a. Modify the source code or the release builds.
+   b. Copy, redistribute or republish the source code or the release builds,
+      in whole or in part, in any form, including as a fork or mirror, except
+      as section 3 allows.
+   c. Create derivative works, or reuse any part of the code in another
+      project.
+   d. Sell, rent, sublicense or otherwise commercialize the software.
+   e. Remove or alter copyright or license notices.
 
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
-FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
-CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
-OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+3. GitHub
 
+   Nothing in this license limits the rights that the GitHub Terms of Service
+   give users to view and fork a public repository on GitHub.
 
-This project includes portions of code from Existance Macro, licensed under the BSD-4-Clause license.
-Original work Existance Macro @ Exihs. Modifications © 2026 Fuzzy-Team.
+4. Other people's work
+
+   This license covers only the work of Fuzzy Team. The Poppins fonts in
+   assets/fonts keep their own license, the SIL Open Font License, which is
+   included in assets/fonts/OFL.txt. This license does not change it.
+
+5. Earlier versions
+
+   Releases published before this license took effect, under the BSD
+   3-Clause License, stay available under that license to the people who
+   received them.
+
+6. Ending of this license
+
+   Your rights under this license end automatically if you break any of its
+   terms.
+
+7. No warranty
+
+   THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+   AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+   IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+   ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+   LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+   CONSEQUENTIAL DAMAGES ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
+   EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
