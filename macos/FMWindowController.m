@@ -143,6 +143,7 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     NSString *_notice;
     // The macro: started, then its window opened, then closing. Only one runs at a time.
     NSTask *_task;
+    NSTask *_remoteMonitor;
     NSString *_runningFolder;
     BOOL _opened, _closing, _probing;
     // The macro's own run state, from a file it writes: 0 stopping, 1 starting, 2 running, 4 reconnecting,
@@ -1897,6 +1898,16 @@ static BOOL FMIsCommitHash(NSString *text) {
 
 // Starts and closes instances at their scheduled times. Opening the launcher during a scheduled run starts it.
 - (void)runSchedules {
+    NSString *python = [NSHomeDirectory() stringByAppendingPathComponent:@"fuzzy-macro-env/bin/python"];
+    if (!_remoteMonitor.running && [[NSFileManager defaultManager] isExecutableFileAtPath:python]) {
+        _remoteMonitor = [NSTask new];
+        _remoteMonitor.launchPath = python;
+        _remoteMonitor.arguments = @[@"-I", [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"remote/fuzzy_remote.py"], [_launcher.root stringByAppendingPathComponent:@"instances"], @"--monitor", [NSString stringWithFormat:@"%d", getpid()]];
+        _remoteMonitor.standardOutput = NSFileHandle.fileHandleWithNullDevice;
+        _remoteMonitor.standardError = NSFileHandle.fileHandleWithNullDevice;
+        @try { [_remoteMonitor launch]; } @catch (NSException *exception) {}
+    }
+
     NSDateComponents *now = [[NSCalendar currentCalendar] components:NSCalendarUnitHour | NSCalendarUnitMinute fromDate:[NSDate date]];
     NSString *minute = [NSString stringWithFormat:@"%02ld:%02ld", (long)now.hour, (long)now.minute];
     if (![minute isEqualToString:_scheduleMinute]) {

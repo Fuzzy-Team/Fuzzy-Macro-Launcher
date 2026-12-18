@@ -18,6 +18,7 @@ namespace FuzzyMacroLauncher
 {
     class MainForm : Form
     {
+        Process remoteMonitor;
         readonly Launcher launcher = new Launcher();
         List<Instance> instances = new List<Instance>();
         List<Release> releases;
@@ -2051,6 +2052,19 @@ namespace FuzzyMacroLauncher
         // Starts and closes instances at their scheduled times. Opening the launcher during a scheduled run starts it.
         void RunSchedules()
         {
+            if (remoteMonitor == null || remoteMonitor.HasExited)
+            {
+                var python = Path.Combine(Launcher.EnvironmentPath, "Scripts", "python.exe");
+                if (File.Exists(python))
+                {
+                    try {
+                        remoteMonitor = Process.Start(new ProcessStartInfo(python,
+                            "-I \"" + Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "remote", "fuzzy_remote.py") + "\" \"" + Path.Combine(launcher.Root, "instances") + "\" --monitor " + Process.GetCurrentProcess().Id)
+                            { UseShellExecute = false, CreateNoWindow = true });
+                    } catch (Win32Exception) {}
+                }
+            }
+
             var minute = DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture);
             if (minute != scheduleMinute)
             {

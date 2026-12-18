@@ -11,6 +11,8 @@ import ssl
 import sys
 import threading
 import time
+import subprocess
+import urllib.parse
 import urllib.error
 import urllib.request
 
@@ -134,9 +136,99 @@ def worker(path):
         delay = min(120, delay * 2)
 
 
+def alive(pid):
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+            handle = kernel.OpenProcess(0x1000, False, int(pid))
+            if not handle:
+                return False
+            try:
+                code = wintypes.DWORD()
+                return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+            finally:
+                kernel.CloseHandle(handle)
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def monitor_instance(instance, parent):
+    seen = deque(maxlen=128)
+    delay = 2
+    while alive(parent) and instance.is_dir():
+        try:
+            pidfile = instance / "remote-macro.pid"
+            if pidfile.exists() and alive(pidfile.read_text().strip()):
+                time.sleep(2)
+                continue
+            raw = vault().get_password(SERVICE, account(instance / "run_state"))
+            if not raw:
+                time.sleep(10)
+                continue
+            sock = connect(**json.loads(raw))
+            try:
+                sock.settimeout(2)
+                sent = 0
+                while alive(parent):
+                    if time.monotonic() - sent > 25:
+                        sock.send(json.dumps(dict(state="closed")))
+                        sent = time.monotonic()
+                    try:
+                        data = sock.recv()
+                    except __import__("websocket").WebSocketTimeoutException:
+                        continue
+                    if not data:
+                        break
+                    msg = json.loads(data)
+                    if "request" not in msg:
+                        continue
+                    now = time.time() * 1000
+                    ok = (msg.get("action") == "launch" and msg["request"] not in seen
+                          and now < msg.get("expires", 0) <= now + 30000)
+                    if ok:
+                        seen.append(msg["request"])
+                        name = json.loads((instance / "instance.json").read_text()).get("name", instance.name)
+                        url = "fuzzylauncher://launch?instance=" + urllib.parse.quote(name, safe="")
+                        if sys.platform == "darwin":
+                            subprocess.check_call(["/usr/bin/open", url])
+                        else:
+                            os.startfile(url)
+                    sock.send(json.dumps(dict(state="closed", request=msg["request"], ok=ok)))
+                    if ok:
+                        break
+            finally:
+                sock.close()
+            delay = 2
+            time.sleep(15)
+        except Exception:
+            time.sleep(delay)
+            delay = min(120, delay * 2)
+
+
+def monitor(root, parent):
+    subprocess.check_call([sys.executable, "-s", str(Path(__file__).with_name("install.py"))])
+    threads = {}
+    while alive(parent):
+        for instance in root.iterdir():
+            if instance.is_dir() and (instance not in threads or not threads[instance].is_alive()):
+                thread = threading.Thread(target=monitor_instance, args=(instance, parent), daemon=True)
+                threads[instance] = thread
+                thread.start()
+        time.sleep(3)
+
+
 def attach():
     path = os.environ.get("FUZZY_RUN_STATE_FILE")
     if path:
+        Path(path).with_name("remote-macro.pid").write_text(str(os.getpid()))
         threading.Thread(target=worker, args=(path,), daemon=True, name="fuzzy-remote").start()
 
 
@@ -169,6 +261,7 @@ def launcher_pair(instance):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("instance", type=Path, help="Launcher instance folder containing run_state")
+    parser.add_argument("--monitor", type=int)
     parser.add_argument("--local", action="store_true")
     parser.add_argument("--launcher-pair", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--forget", action="store_true")
@@ -180,6 +273,9 @@ if __name__ == "__main__":
         if error:
             print(error)
         sys.exit(1 if error else 0)
+    if args.monitor:
+        monitor(args.instance, args.monitor)
+        sys.exit(0)
     store = vault()
     slot = account(args.instance / "run_state")
     if args.forget:
