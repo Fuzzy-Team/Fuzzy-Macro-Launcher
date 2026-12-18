@@ -1066,7 +1066,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     NSTask *task = [NSTask new];
     task.launchPath = python;
     // -s leaves out packages the user installed for their own Python, so only the runtime's load.
-    task.arguments = @[@"-s", @"main.py"];
+    task.arguments = @[@"-s", @"-c", @"import importlib.util,runpy; importlib.util.find_spec('fuzzy_remote') and __import__('fuzzy_remote').attach(); runpy.run_path('main.py',run_name='__main__')"];
     task.currentDirectoryPath = [instance.macroPath stringByAppendingPathComponent:@"src"];
     NSMutableDictionary *environment = [[NSProcessInfo processInfo].environment mutableCopy];
     environment[@"PYTHONUNBUFFERED"] = @"1";

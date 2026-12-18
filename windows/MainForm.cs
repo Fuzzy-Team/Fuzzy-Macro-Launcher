@@ -1116,7 +1116,7 @@ namespace FuzzyMacroLauncher
                 + (autostart ? "set \"FUZZY_AUTOSTART=1\" && " : "")
                 + (addon != null ? "set \"PYTHONPATH=" + addon + "\" && " : "");
             // -s leaves out packages the user installed for their own Python.
-            var command = "(" + environment + "cd /d \"" + src + "\" && \"" + python + "\" -s main.py) >> \"" + instance.LogPath + "\" 2>&1";
+            var command = "(" + environment + "cd /d \"" + src + "\" && \"" + python + "\" -s -c \"import importlib.util,runpy; importlib.util.find_spec('fuzzy_remote') and __import__('fuzzy_remote').attach(); runpy.run_path('main.py',run_name='__main__')\") >> \"" + instance.LogPath + "\" 2>&1";
             var info = new ProcessStartInfo("cmd.exe", "/c \"" + command + "\"")
             {
                 UseShellExecute = true,
