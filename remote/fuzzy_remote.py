@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 
 SERVICE = "Fuzzy Remote"
-USER_AGENT = "Fuzzy-Remote-Launcher/0.7.5"
+USER_AGENT = "Fuzzy-Remote-Launcher/0.7.6"
 API = "https://api.fuzzymacro.com"
 LOCAL = "http://127.0.0.1:8787"
 STATES = {0: "stopping", 1: "starting", 2: "running", 3: "ready",
@@ -152,13 +152,108 @@ def connect(base, id, secret, profiles=None, nonce=None):
                                        sslopt={"ca_certs": certifi.where()}, timeout=10, redirect_limit=0)
 
 
+PROFILE_FLAGS = frozenset("""
+wealth_clock honey_dispenser blueberry_dispenser strawberry_dispenser royal_jelly_dispenser
+treat_dispenser ant_pass_dispenser robo_pass_dispenser coconut_dispenser blue_booster
+red_booster mountain_booster gather_boosted ladybug rhinobeetle scorpion mantis spider werewolf
+""".split())
+BALLOON_MODES = ("always", "every", "every_gather", "balloon_blessing", "never")
+
+
+def config_ready(gui):
+    return gui.run.value == 3 and not gui.isAnyToolRunning()
+
+
+def valid_setting(key, value, fields):
+    if key in PROFILE_FLAGS:
+        return type(value) is bool
+    if key == "fields_enabled":
+        return isinstance(value, list) and len(value) == len(fields) and all(type(v) is bool for v in value)
+    if key == "convert_balloon":
+        return value in BALLOON_MODES
+    if key == "convert_balloon_every":
+        return type(value) is int and 1 <= value <= 1440
+    return False
+
+
+def profile_snapshot(gui, manager):
+    manager.loadCurrentProfile()
+    current = manager.getCurrentProfile()
+    root = Path(manager.getProfilesDir()).resolve()
+    profiles = [name for name in manager.listProfiles()
+                if name and name == name.strip() and not name.startswith(".")
+                and len(name) <= 128 and name.isprintable() and "/" not in name and "\\" not in name
+                and (root / name).resolve().parent == root and not (root / name).is_symlink()]
+    if current not in profiles or len(profiles) > 128:
+        raise ValueError("Unsupported profiles")
+    settings = manager._getMacroProfileStore().load_settings(current)["profile_settings"]
+    fields = settings.get("fields", [])
+    if not isinstance(fields, list) or len(fields) > 128 or not all(isinstance(f, str) for f in fields):
+        raise ValueError("Invalid gather list")
+    values = {}
+    for key in PROFILE_FLAGS.union(("fields_enabled", "convert_balloon", "convert_balloon_every")):
+        value = settings.get(key)
+        if key == "convert_balloon":
+            value = str(value).lower().replace(" ", "_")
+        elif key == "convert_balloon_every" and isinstance(value, str) and value.isdecimal():
+            value = int(value)
+        if valid_setting(key, value, fields):
+            values[key] = value
+    result = dict(current=current, profiles=profiles, fields=fields, values=values)
+    result["revision"] = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
+    result["editable"] = config_ready(gui)
+    return result
+
+
+def configure(gui, manager, msg, instance, primary, seen):
+    request = msg["config"]
+    if (not primary or msg.get("profile") != primary or request in seen or
+            not time.time() * 1000 < msg["expires"] <= time.time() * 1000 + 15000 or not access(instance)["controls"]):
+        return {"error": "denied"}
+    seen.append(request)
+    snapshot = profile_snapshot(gui, manager)
+    if msg["action"] == "read":
+        return snapshot
+    if not snapshot["editable"]:
+        return {"error": "busy"}
+    if snapshot["revision"] != msg.get("revision"):
+        return {"error": "stale"}
+    if not config_ready(gui) or time.time() * 1000 >= msg["expires"] or not access(instance)["controls"]:
+        return {"error": "denied"}
+    if msg["action"] == "switch":
+        name = msg.get("name")
+        if name not in snapshot["profiles"] or name == snapshot["current"]:
+            return {"error": "denied"}
+        if not manager.switchProfile(name)[0]:
+            return {"error": "failed"}
+    elif msg["action"] == "save":
+        changes = msg.get("changes")
+        if not isinstance(changes, dict) or not changes or not all(
+                key in snapshot["values"] and valid_setting(key, v, snapshot["fields"]) for key, v in changes.items()):
+            return {"error": "denied"}
+        manager._getMacroProfileStore().apply_changes(snapshot["current"], "profile", changes)
+    else:
+        return {"error": "denied"}
+    if hasattr(gui, "_eelLoop"):
+        gui._eelLoop.run_callback_threadsafe(gui.gevent.spawn, gui.updateGUI)
+    saved = profile_snapshot(gui, manager)
+    if msg["action"] == "switch":
+        if saved["current"] != name:
+            return {"error": "failed"}
+    elif saved["current"] != snapshot["current"] or any(saved["values"].get(k) != v for k, v in changes.items()):
+        return {"error": "stale"}
+    return saved
+
+
 def execute(gui, msg, seen):
     request = msg["request"]
     now = time.time() * 1000
     if request in seen or not now < msg["expires"] <= now + 30000:
         return False
     seen.append(request)
-    if msg["action"] == "close":
+    if msg["action"] == "close-ready" and not config_ready(gui):
+        return False
+    if msg["action"] in ("close", "close-ready"):
         path = os.environ.get("FUZZY_RUN_STATE_FILE")
         if not path:
             return False
@@ -334,7 +429,7 @@ def computer_info(instance):
 
 
 def metadata(gui=None):
-    info = {"launcher": "0.7.5", "platform": sys.platform, "update": True}
+    info = {"launcher": "0.7.6", "platform": sys.platform, "update": True}
     if gui:
         info.update(protocol=getattr(gui, "remoteProtocol", 1),
                     video=hasattr(gui, "remoteStreamControl"),
@@ -369,6 +464,10 @@ def serve(gui, sock, seen, instance=None, instances=None, primary=None):
     updates = None
     last_stream = None
     details = metadata(gui)
+    manager = sys.modules.get("modules.misc.settingsManager")
+    details["config"] = bool(primary and hasattr(gui, "isAnyToolRunning") and
+                             all(hasattr(manager, key) for key in ("_getMacroProfileStore", "switchProfile",
+                                                                   "listProfiles", "loadCurrentProfile", "getProfilesDir")))
     activity = {}
     checked = 0
     while time.monotonic() - received < 100:
@@ -419,7 +518,16 @@ def serve(gui, sock, seen, instance=None, instances=None, primary=None):
                 updates = None
             elif not updates or not msg.get("ack"):
                 updates = LiveUpdates()
-        if "report" in msg:
+        if "config" in msg:
+            try:
+                payload = configure(gui, manager, msg, instance, primary, seen) if details["config"] else {"error": "denied"}
+                reply = json.dumps({"config": msg["config"], "payload": payload})
+                if len(reply) > 65536:
+                    raise ValueError("Large configuration")
+            except Exception:
+                reply = json.dumps({"config": msg["config"], "payload": {"error": "failed"}})
+            sock.send(reply)
+        elif "report" in msg:
             sock.send(remote_reply(gui, msg, access(instance)))
         elif "request" in msg:
             policy = access(instance)
