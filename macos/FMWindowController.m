@@ -1836,6 +1836,31 @@ static BOOL FMIsCommitHash(NSString *text) {
     else [self checkLauncher:YES];
 }
 
+// fuzzylauncher://update-launcher, from the Remote dashboard. It installs the newest release without asking,
+// and only while no macro runs, since the launcher restarts.
+- (void)updateLauncherFromLink {
+    if (_task || _busy || _checkingLauncher) return [self setStatus:@"The launcher can update once Macro is closed."];
+    _checkingLauncher = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSError *error = nil;
+        FMLauncherUpdate *update = [self->_launcher launcherUpdate:&error];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_checkingLauncher = NO;
+            if (!update) return [self setStatus:error ? error.localizedDescription : @"The launcher is up to date."];
+            if (self->_task || self->_busy) return;
+            self->_launcherUpdate = update;
+            [self refresh];
+            [self work:^BOOL(FMProgress progress, NSError **failure) {
+                return [self->_launcher installLauncherUpdate:update progress:progress error:failure];
+            } done:^(BOOL ok) {
+                if (!ok) return;
+                self->_updatingLauncher = YES;
+                [NSApp terminate:nil];
+            }];
+        });
+    });
+}
+
 - (void)updateLauncher:(id)sender {
     FMLauncherUpdate *update = _launcherUpdate;
     if (!update || _busy) return;
@@ -2199,6 +2224,7 @@ static BOOL FMIsCommitHash(NSString *text) {
         if (_task) [self stop];
         return;
     }
+    if ([action isEqualToString:@"update-launcher"]) return [self updateLauncherFromLink];
     if (![action isEqualToString:@"launch"] && ![action isEqualToString:@"start"]) return;
     NSString *name = nil;
     for (NSURLQueryItem *item in [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].queryItems) {

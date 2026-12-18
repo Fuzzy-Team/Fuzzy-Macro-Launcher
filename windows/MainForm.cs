@@ -1444,15 +1444,48 @@ namespace FuzzyMacroLauncher
             CheckLauncher(true);
         }
 
-        void UpdateLauncher()
+        // fuzzylauncher://update-launcher, from the Remote dashboard. It installs the newest release without asking,
+        // and only while no macro runs, since the launcher restarts.
+        void UpdateLauncherFromLink()
+        {
+            if (running != null || busy || checkingLauncher)
+            {
+                SetStatus("The launcher can update once Macro is closed.");
+                return;
+            }
+            checkingLauncher = true;
+            var thread = new Thread(() =>
+            {
+                LauncherRelease found = null;
+                string problem = null;
+                try { found = launcher.CheckLauncher(); }
+                catch (Exception e) { problem = e.Message; }
+                Post(() =>
+                {
+                    checkingLauncher = false;
+                    if (found == null) { SetStatus(problem ?? "The launcher is up to date."); return; }
+                    if (running != null || busy) return;
+                    launcherUpdate = found;
+                    RefreshView();
+                    UpdateLauncher(false);
+                });
+            });
+            thread.IsBackground = true;
+            thread.Start();
+        }
+
+        void UpdateLauncher(bool confirm = true)
         {
             var update = launcherUpdate;
             if (update == null || busy) return;
             var notes = update.Notes.Trim();
-            var choice = Dialogs.Choose(this, "Update the launcher to " + update.Version + "?",
-                "It's on " + Launcher.LauncherVersion + " now. The launcher restarts when the update is in." + (notes.Length > 0 ? "\n\nWhat's new:" : ""),
-                new DialogOptions { Details = notes }, "Update", "Cancel");
-            if (choice != 0) return;
+            if (confirm)
+            {
+                var choice = Dialogs.Choose(this, "Update the launcher to " + update.Version + "?",
+                    "It's on " + Launcher.LauncherVersion + " now. The launcher restarts when the update is in." + (notes.Length > 0 ? "\n\nWhat's new:" : ""),
+                    new DialogOptions { Details = notes }, "Update", "Cancel");
+                if (choice != 0) return;
+            }
             string exe = null;
             Work(report => exe = launcher.InstallLauncher(update, report), ok =>
             {
@@ -2413,6 +2446,11 @@ namespace FuzzyMacroLauncher
                         Uri.UnescapeDataString(parts[1]) != runningFolder) return;
                 }
                 if (running != null) StopMacro(null);
+                return;
+            }
+            if (action == "update-launcher")
+            {
+                UpdateLauncherFromLink();
                 return;
             }
             if (action != "launch" && action != "start") return;

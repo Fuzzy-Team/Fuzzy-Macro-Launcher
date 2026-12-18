@@ -254,7 +254,7 @@ def computer_info(instance):
 
 
 def metadata(gui=None):
-    info = {"launcher": "0.7.0", "platform": sys.platform}
+    info = {"launcher": "0.7.0", "platform": sys.platform, "update": True}
     if gui:
         info.update(protocol=getattr(gui, "remoteProtocol", 1),
                     video=hasattr(gui, "remoteStreamControl"),
@@ -423,7 +423,7 @@ def monitor_instance(instance, parent):
                     if "request" not in msg:
                         continue
                     now = time.time() * 1000
-                    ok = (access(instance)["controls"] and msg.get("action") == "launch" and msg["request"] not in seen
+                    ok = (access(instance)["controls"] and msg.get("action") in ("launch", "update-launcher") and msg["request"] not in seen
                           and now < msg.get("expires", 0) <= now + 30000)
                     busy = False
                     if ok:
@@ -438,7 +438,8 @@ def monitor_instance(instance, parent):
                     if ok:
                         seen.append(msg["request"])
                         name = json.loads((instance / "instance.json").read_text()).get("name", instance.name)
-                        url = "fuzzylauncher://launch?instance=" + urllib.parse.quote(name, safe="")
+                        url = ("fuzzylauncher://update-launcher" if msg["action"] == "update-launcher"
+                               else "fuzzylauncher://launch?instance=" + urllib.parse.quote(name, safe=""))
                         if sys.platform == "darwin":
                             subprocess.check_call(["/usr/bin/open", url])
                         else:
