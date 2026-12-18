@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds dist/Fuzzy-Macro-Launcher-<version>-macOS.zip: one app for Intel and Apple Silicon Macs,
+# Builds dist/Fuzzy-Macro-Launcher-<version>-macOS.dmg and .zip: one app for Intel and Apple Silicon Macs,
 # macOS 10.12 and later. Needs the Xcode command-line tools. The app is signed ad hoc.
 set -euo pipefail
 
@@ -78,3 +78,15 @@ ZIP="$ROOT/dist/Fuzzy-Macro-Launcher-$VERSION-macOS.zip"
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
 echo "Built $ZIP"
+
+# The installer: a disk image with the app next to an Applications shortcut to drag it onto.
+# The launcher's own updater downloads the zip, so both are published.
+DMG="$ROOT/dist/Fuzzy-Macro-Launcher-$VERSION-macOS.dmg"
+STAGE="$OUT/dmg"
+rm -rf "$STAGE" "$DMG"
+mkdir -p "$STAGE"
+ditto "$APP" "$STAGE/$NAME.app"
+ln -s /Applications "$STAGE/Applications"
+hdiutil create -quiet -volname "$NAME" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG"
+rm -rf "$STAGE"
+echo "Built $DMG"
