@@ -136,7 +136,34 @@ def report_reply(msg):
     return json.dumps({"report": msg["report"], "payload": None})
 
 
-def serve(gui, sock, seen):
+def computer_info(instance):
+    import socket
+    import uuid
+    if not instance:
+        return {}
+    try:
+        path = instance.parent / "remote-computer-id"
+        if not path.exists():
+            try:
+                with path.open("x", encoding="ascii") as output:
+                    output.write(uuid.uuid4().hex)
+            except FileExistsError:
+                pass
+        identity = uuid.UUID(hex=path.read_text(encoding="ascii")).hex
+        name = socket.gethostname().split(".")[0]
+        if sys.platform == "darwin":
+            try:
+                name = subprocess.check_output(["/usr/sbin/scutil", "--get", "ComputerName"],
+                                               timeout=2).decode().strip() or name
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+        return {"machine": identity, "computer": name[:48]}
+    except (OSError, ValueError):
+        return {}
+
+
+def serve(gui, sock, seen, instance=None):
+    info = computer_info(instance)
     import websocket
     sock.settimeout(1)
     previous = None
@@ -146,7 +173,10 @@ def serve(gui, sock, seen):
     while time.monotonic() - received < 65:
         state = STATES.get(gui.run.value, "unknown")
         if result or previous != state or time.monotonic() - sent >= 25:
-            sock.send(json.dumps(dict(state=state, stream=stream_url(), **result)))
+            frame = dict(state=state, stream=stream_url(), **result)
+            if previous is None and len(json.dumps(dict(frame, **info))) <= 512:
+                frame.update(info)
+            sock.send(json.dumps(frame))
             previous, sent, result = state, time.monotonic(), {}
         try:
             data = sock.recv()
@@ -176,7 +206,7 @@ def worker(path):
             sock = connect(**json.loads(raw))
             try:
                 delay = 2
-                serve(gui, sock, seen)
+                serve(gui, sock, seen, Path(path).parent)
             finally:
                 sock.close()
         except Exception as exc:
@@ -230,7 +260,7 @@ def monitor_instance(instance, parent):
                 sent = 0
                 while alive(parent):
                     if time.monotonic() - sent > 25:
-                        sock.send(json.dumps(dict(state="closed")))
+                        sock.send(json.dumps(dict(state="closed", **(computer_info(instance) if not sent else {}))))
                         sent = time.monotonic()
                     try:
                         data = sock.recv()
