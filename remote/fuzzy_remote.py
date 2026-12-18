@@ -93,9 +93,47 @@ def execute(gui, msg, seen):
         else:
             os.startfile(url)
         return True
+    if msg["action"] in ("stream-start", "stream-stop"):
+        control = getattr(gui, "remoteStreamControl", None)
+        if control is None:
+            return False
+        from modules.misc import settingsManager
+        enabled = msg["action"] == "stream-start"
+        settingsManager.saveGeneralSetting("enable_stream", enabled)
+        control.put({"action": "enable" if enabled else "disable", "requested_at": time.time()})
+        return True
     fn = {"start": gui.start, "stop": gui.stop, "pause": gui.pause,
           "resume": gui.resume}.get(msg["action"])
     return bool(fn and (fn() or {}).get("ok"))
+
+
+def stream_url():
+    try:
+        url = Path("stream_url.txt").read_text().strip()
+        if len(url) < 256 and url.startswith("https://") and ".trycloudflare.com" in url:
+            return url
+    except (OSError, ValueError):
+        pass
+
+
+def report_reply(msg):
+    import re
+    reply = {"report": msg["report"], "payload": None}
+    try:
+        from modules.reports import interactive
+        path = msg.get("path", "")
+        if path == "data":
+            reply["payload"] = interactive.buildReportPayload()
+        elif path == "history":
+            reply["payload"] = interactive.listHistory()
+        elif re.fullmatch(r"history/(hourly|session)-[0-9]{1,20}", path):
+            reply["payload"] = interactive.loadEntry(path.split("/")[1])
+        data = json.dumps(reply, allow_nan=False, separators=(",", ":"))
+        if len(data) <= 2000000:
+            return data
+    except Exception:
+        pass
+    return json.dumps({"report": msg["report"], "payload": None})
 
 
 def serve(gui, sock, seen):
@@ -108,7 +146,7 @@ def serve(gui, sock, seen):
     while time.monotonic() - received < 65:
         state = STATES.get(gui.run.value, "unknown")
         if result or previous != state or time.monotonic() - sent >= 25:
-            sock.send(json.dumps(dict(state=state, **result)))
+            sock.send(json.dumps(dict(state=state, stream=stream_url(), **result)))
             previous, sent, result = state, time.monotonic(), {}
         try:
             data = sock.recv()
@@ -118,7 +156,9 @@ def serve(gui, sock, seen):
             return
         received = time.monotonic()
         msg = json.loads(data)
-        if "request" in msg:
+        if "report" in msg:
+            sock.send(report_reply(msg))
+        elif "request" in msg:
             result = dict(request=msg["request"], ok=execute(gui, msg, seen))
 
 
