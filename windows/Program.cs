@@ -1,8 +1,11 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -40,6 +43,20 @@ namespace FuzzyMacroLauncher
                 mutex.Dispose();
                 return;
             }
+            bool skipElevate = args.Contains("--login") || args.Contains("--no-elevate") || args.Contains("--restarted");
+            if (!skipElevate && !Launcher.IsElevated && new Launcher().RemoteControlsEnabled())
+            {
+                mutex.ReleaseMutex();
+                mutex.Dispose();
+                if (RelaunchElevated(link)) return;
+                mutex = new Mutex(true, "Local\\FuzzyMacroLauncher", out first);
+                if (!first)
+                {
+                    Forward(link ?? "");
+                    mutex.Dispose();
+                    return;
+                }
+            }
             try
             {
                 Application.Run(new MainForm(link));
@@ -49,6 +66,20 @@ namespace FuzzyMacroLauncher
                 mutex.ReleaseMutex();
                 mutex.Dispose();
             }
+        }
+
+        static bool RelaunchElevated(string link)
+        {
+            try
+            {
+                var arguments = link != null ? "\"" + link.Replace("\"", "\\\"") + "\" --restarted" : "--restarted";
+                return Process.Start(new ProcessStartInfo(Application.ExecutablePath, arguments)
+                {
+                    UseShellExecute = true,
+                    Verb = "runas",
+                }) != null;
+            }
+            catch (System.ComponentModel.Win32Exception) { return false; }
         }
 
         static string PipeName
@@ -72,6 +103,7 @@ namespace FuzzyMacroLauncher
             }
             catch (TimeoutException) { }
             catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
 
         // Takes what later launchers forward, on a background thread. received runs on that thread.
@@ -87,14 +119,52 @@ namespace FuzzyMacroLauncher
                 thread.Start();
             }
 
+            [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+            static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string stringSecurityDescriptor, uint stringSDRevision, out IntPtr securityDescriptor, out UIntPtr securityDescriptorSize);
+
+            [DllImport("advapi32.dll", SetLastError = true)]
+            static extern bool GetSecurityDescriptorSacl(IntPtr pSecurityDescriptor, out bool lpbSaclPresent, out IntPtr pSacl, out bool lpbSaclDefaulted);
+
+            [DllImport("advapi32.dll", SetLastError = true)]
+            static extern uint SetSecurityInfo(SafeHandle handle, int objectType, uint securityInfo, IntPtr psidOwner, IntPtr psidGroup, IntPtr pDacl, IntPtr pSacl);
+
+            [DllImport("kernel32.dll")]
+            static extern IntPtr LocalFree(IntPtr hMem);
+
+            // Lets standard-privilege links from the same user reach an elevated Launcher's pipe.
+            static void AllowMediumIntegrity(SafeHandle handle)
+            {
+                IntPtr descriptor = IntPtr.Zero;
+                try
+                {
+                    UIntPtr size;
+                    bool present, defaulted;
+                    IntPtr sacl;
+                    if (!ConvertStringSecurityDescriptorToSecurityDescriptor("S:(ML;;NW;;;ME)", 1, out descriptor, out size)) return;
+                    if (!GetSecurityDescriptorSacl(descriptor, out present, out sacl, out defaulted) || !present) return;
+                    SetSecurityInfo(handle, 6, 0x10, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, sacl);
+                }
+                catch { }
+                finally
+                {
+                    if (descriptor != IntPtr.Zero) LocalFree(descriptor);
+                }
+            }
+
             void Run()
             {
                 while (!stopped)
                 {
                     try
                     {
-                        using (var pipe = new NamedPipeServerStream(PipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte))
+                        var security = new PipeSecurity();
+                        using (var identity = WindowsIdentity.GetCurrent())
                         {
+                            security.AddAccessRule(new PipeAccessRule(identity.User, PipeAccessRights.FullControl, AccessControlType.Allow));
+                        }
+                        using (var pipe = new NamedPipeServerStream(PipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.None, 0, 0, security))
+                        {
+                            if (Launcher.IsElevated) AllowMediumIntegrity(pipe.SafePipeHandle);
                             pipe.WaitForConnection();
                             using (var reader = new StreamReader(pipe, Encoding.UTF8))
                             {

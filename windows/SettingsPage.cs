@@ -24,6 +24,7 @@ namespace FuzzyMacroLauncher
         // Whether the notification area shows the status, and a change of that, which the window carries out.
         public Func<bool> TrayOn;
         public Action ToggleTray;
+        public Action LoginEnabled;
 
         public SettingsPage(Launcher launcher)
         {
@@ -46,7 +47,11 @@ namespace FuzzyMacroLauncher
             // Click, not CheckedChanged, so showing the saved state doesn't save it again.
             trayBox.Click += (s, e) => { if (ToggleTray != null) ToggleTray(); };
             backgroundBox.Click += (s, e) => launcher.SetBoolSetting("stayOpen", backgroundBox.Checked);
-            loginBox.Click += (s, e) => launcher.OpensAtLogin = loginBox.Checked;
+            loginBox.Click += (s, e) =>
+            {
+                launcher.OpensAtLogin = loginBox.Checked;
+                if (loginBox.Checked && LoginEnabled != null) LoginEnabled();
+            };
             restartBox.Click += (s, e) => launcher.SetBoolSetting("restartOnCrash", restartBox.Checked);
             notificationsBox.Click += (s, e) => launcher.SetBoolSetting("notifications", notificationsBox.Checked);
 

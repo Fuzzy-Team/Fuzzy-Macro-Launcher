@@ -405,6 +405,21 @@ def mirror(gui, msg, instance, primary, seen):
             "editable": config_ready(gui)}
 
 
+def open_launcher_link(url):
+    if sys.platform == "darwin":
+        subprocess.check_call(["/usr/bin/open", url])
+        return
+    user = os.environ.get("USERNAME") or getpass.getuser()
+    pipe = "\\\\.\\pipe\\FuzzyMacroLauncher-" + user
+    try:
+        with open(pipe, "wb") as handle:
+            handle.write(url.encode("utf-8"))
+        return
+    except OSError:
+        pass
+    os.startfile(url)
+
+
 def execute(gui, msg, seen):
     request = msg["request"]
     now = time.time() * 1000
@@ -419,10 +434,7 @@ def execute(gui, msg, seen):
             return False
         folder = Path(path).parent.name
         url = "fuzzylauncher://close?folder=" + urllib.parse.quote(folder, safe="")
-        if sys.platform == "darwin":
-            subprocess.check_call(["/usr/bin/open", url])
-        else:
-            os.startfile(url)
+        open_launcher_link(url)
         return True
     if msg["action"] == "stream-rotate":
         if getattr(gui, "remoteProtocol", 0) < 2:
@@ -781,10 +793,7 @@ def launch_request(msg, profiles, seen):
     name = json.loads((instance / "instance.json").read_text(encoding="utf-8-sig")).get("name") or instance.name
     url = ("fuzzylauncher://update-launcher" if msg["action"] == "update-launcher"
            else "fuzzylauncher://launch?instance=" + urllib.parse.quote(name, safe=""))
-    if sys.platform == "darwin":
-        subprocess.check_call(["/usr/bin/open", url])
-    else:
-        os.startfile(url)
+    open_launcher_link(url)
     return True, False
 
 

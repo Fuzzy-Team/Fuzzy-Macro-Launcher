@@ -6,7 +6,9 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Net;
+using System.Security;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
@@ -532,33 +534,179 @@ namespace FuzzyMacroLauncher
         #region Open when Windows starts and links
 
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        const string StartupTaskName = "Fuzzy Macro Launcher";
 
         static string ExePath
         {
             get { return System.Reflection.Assembly.GetExecutingAssembly().Location; }
         }
 
-        // Whether the launcher opens when Windows starts. The entry names where the exe is, so it's written again
-        // each time the launcher opens in case the exe moved.
+        public static bool IsElevated
+        {
+            get
+            {
+                using (var identity = WindowsIdentity.GetCurrent())
+                {
+                    return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+                }
+            }
+        }
+
+        // True when Remote is paired or configured with remote controls enabled.
+        public bool RemoteControlsEnabled()
+        {
+            var access = Path.Combine(InstancesPath, "remote-access.json");
+            var computer = Path.Combine(InstancesPath, "remote-computer-id");
+            if (!File.Exists(access) && !File.Exists(computer)) return false;
+            var data = ReadJson(access) as Dictionary<string, object>;
+            if (data == null) return File.Exists(computer);
+            object controls;
+            return data.TryGetValue("controls", out controls) && (object.Equals(controls, true) || object.Equals(controls, 1));
+        }
+
+        static bool RunSchtasks(string arguments)
+        {
+            var info = new ProcessStartInfo("schtasks.exe", arguments)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            try
+            {
+                using (var process = Process.Start(info))
+                {
+                    if (process == null) return false;
+                    process.WaitForExit();
+                    return process.ExitCode == 0;
+                }
+            }
+            catch (System.ComponentModel.Win32Exception) { return false; }
+        }
+
+        static bool HasStartupTask()
+        {
+            return RunSchtasks("/Query /TN \"" + StartupTaskName + "\"");
+        }
+
+        static bool SetStartupTask(bool on)
+        {
+            if (!on) return RunSchtasks("/Delete /TN \"" + StartupTaskName + "\" /F");
+
+            string user;
+            using (var identity = WindowsIdentity.GetCurrent()) user = SecurityElement.Escape(identity.Name);
+            var exe = SecurityElement.Escape(ExePath);
+            var xml = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
+                + "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n"
+                + "  <Triggers>\r\n"
+                + "    <LogonTrigger>\r\n"
+                + "      <Enabled>true</Enabled>\r\n"
+                + "      <UserId>" + user + "</UserId>\r\n"
+                + "    </LogonTrigger>\r\n"
+                + "  </Triggers>\r\n"
+                + "  <Principals>\r\n"
+                + "    <Principal id=\"Author\">\r\n"
+                + "      <UserId>" + user + "</UserId>\r\n"
+                + "      <LogonType>InteractiveToken</LogonType>\r\n"
+                + "      <RunLevel>HighestAvailable</RunLevel>\r\n"
+                + "    </Principal>\r\n"
+                + "  </Principals>\r\n"
+                + "  <Settings>\r\n"
+                + "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n"
+                + "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n"
+                + "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n"
+                + "    <AllowHardTerminate>false</AllowHardTerminate>\r\n"
+                + "    <StartWhenAvailable>true</StartWhenAvailable>\r\n"
+                + "    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n"
+                + "    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n"
+                + "    <Enabled>true</Enabled>\r\n"
+                + "    <Hidden>false</Hidden>\r\n"
+                + "    <RunOnlyIfIdle>false</RunOnlyIfIdle>\r\n"
+                + "    <WakeToRun>false</WakeToRun>\r\n"
+                + "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n"
+                + "    <Priority>7</Priority>\r\n"
+                + "  </Settings>\r\n"
+                + "  <Actions Context=\"Author\">\r\n"
+                + "    <Exec>\r\n"
+                + "      <Command>" + exe + "</Command>\r\n"
+                + "      <Arguments>--login</Arguments>\r\n"
+                + "    </Exec>\r\n"
+                + "  </Actions>\r\n"
+                + "</Task>\r\n";
+            var path = Path.Combine(Path.GetTempPath(), "fuzzy-startup-" + Guid.NewGuid().ToString("N") + ".xml");
+            try
+            {
+                File.WriteAllText(path, xml, Encoding.Unicode);
+                return RunSchtasks("/Create /TN \"" + StartupTaskName + "\" /XML \"" + path + "\" /F");
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            finally
+            {
+                try { File.Delete(path); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        static void SetRunValue(bool on)
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.CreateSubKey(RunKey))
+                {
+                    if (on) key.SetValue(StartupTaskName, "\"" + ExePath + "\" --login");
+                    else key.DeleteValue(StartupTaskName, false);
+                }
+            }
+            catch (UnauthorizedAccessException) { }
+            catch (SecurityException) { }
+            catch (IOException) { }
+        }
+
+        // Whether the launcher opens when Windows starts. Elevated runs use Task Scheduler so login starts stay
+        // elevated without a UAC prompt; unelevated runs fall back to HKCU Run.
         public bool OpensAtLogin
         {
             get
             {
-                using (var key = Registry.CurrentUser.OpenSubKey(RunKey)) return key != null && key.GetValue("Fuzzy Macro Launcher") != null;
+                using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
+                {
+                    if (key != null && key.GetValue(StartupTaskName) != null) return true;
+                }
+                return HasStartupTask();
             }
             set
             {
-                try
+                if (value)
                 {
-                    using (var key = Registry.CurrentUser.CreateSubKey(RunKey))
+                    if (IsElevated && SetStartupTask(true))
                     {
-                        if (value) key.SetValue("Fuzzy Macro Launcher", "\"" + ExePath + "\" --login");
-                        else key.DeleteValue("Fuzzy Macro Launcher", false);
+                        SetRunValue(false);
+                        return;
+                    }
+                    if (HasStartupTask()) return;
+                    SetRunValue(true);
+                }
+                else
+                {
+                    SetRunValue(false);
+                    if (HasStartupTask() && !SetStartupTask(false) && !IsElevated)
+                    {
+                        try
+                        {
+                            using (var process = Process.Start(new ProcessStartInfo("schtasks.exe", "/Delete /TN \"" + StartupTaskName + "\" /F")
+                            {
+                                UseShellExecute = true,
+                                Verb = "runas",
+                                WindowStyle = ProcessWindowStyle.Hidden,
+                            }))
+                            {
+                                if (process != null) process.WaitForExit();
+                            }
+                        }
+                        catch (System.ComponentModel.Win32Exception) { }
                     }
                 }
-                catch (UnauthorizedAccessException) { }
-                catch (System.Security.SecurityException) { }
-                catch (IOException) { }
             }
         }
 
