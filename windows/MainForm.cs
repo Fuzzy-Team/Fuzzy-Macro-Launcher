@@ -380,7 +380,7 @@ namespace FuzzyMacroLauncher
             pairButton = new FlatButton("Pair Remote", ButtonKind.Quiet) { Size = new Size(140,36) };
             pairButton.Click += (s,e) => PairRemote();
             var dashboard = new FlatButton("Dashboard", ButtonKind.Quiet) { Size = new Size(140,36) };
-            dashboard.Click += (s,e) => Process.Start("https://dashboard.fuzzymacro.com/");
+            dashboard.Click += (s,e) => OpenDashboard();
             actions.Controls.AddRange(new Control[] { saveAccess, pairButton, dashboard });
             remotePage.Controls.Add(actions);
             elevateButton = new FlatButton("Restart as Administrator", ButtonKind.Quiet) { Size = new Size(200, 36), Margin = new Padding(0, 6, 0, 6), Visible = !Launcher.IsElevated };
@@ -1809,6 +1809,13 @@ namespace FuzzyMacroLauncher
             timer.Start();
         }
 
+        // Explorer hands the link to the browser at the user's normal rights, so an administrator launcher
+        // doesn't start the browser as administrator.
+        static void OpenDashboard()
+        {
+            Process.Start("explorer.exe", "\"https://dashboard.fuzzymacro.com/\"");
+        }
+
         // A file name from the instance's name, which can hold characters a file can't.
         static string FileSafe(string name)
         {
@@ -1993,7 +2000,7 @@ namespace FuzzyMacroLauncher
                 layout.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(360, 0),
                     Text = "Sign in and choose Pair computer. Only use a code from your own dashboard. Every instance on this computer will appear on the dashboard. Pairing again replaces this computer’s previous key." });
                 var open = new FlatButton("Open Dashboard", ButtonKind.Quiet) { Size = new Size(180, 38) };
-                open.Click += (sender, e) => Process.Start("https://dashboard.fuzzymacro.com/");
+                open.Click += (sender, e) => OpenDashboard();
                 layout.Controls.Add(open);
                 var code = new TextBox { Width = 360, UseSystemPasswordChar = true };
                 layout.Controls.Add(new Label { AutoSize = true, Text = "Pairing code" });

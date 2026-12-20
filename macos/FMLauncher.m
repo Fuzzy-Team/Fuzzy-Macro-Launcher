@@ -869,6 +869,13 @@ static NSString *FMProfileRoot(NSString *unpacked) {
         [fm removeItemAtPath:folder error:nil];
         return nil;
     }
+    // A shared zip can hold links to files outside the profile, which the macro and debug export would read.
+    NSMutableArray *links = [NSMutableArray array];
+    NSDirectoryEnumerator *walk = [fm enumeratorAtPath:folder];
+    for (NSString *relative in walk) {
+        if ([walk.fileAttributes[NSFileType] isEqualToString:NSFileTypeSymbolicLink]) [links addObject:relative];
+    }
+    for (NSString *relative in links) [fm removeItemAtPath:[folder stringByAppendingPathComponent:relative] error:nil];
     if (![self profileNamesIn:folder].count) {
         [fm removeItemAtPath:folder error:nil];
         if (error) *error = FMError(@"That zip doesn't hold any profiles.");
