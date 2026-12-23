@@ -443,9 +443,19 @@ static BOOL FMIsMacro(NSString *path) {
         && [fm fileExistsAtPath:[path stringByAppendingPathComponent:@"src/main.py"]];
 }
 
-// Looks for Fuzzy Macro folders under root, depth folders down. A match isn't searched further.
-static void FMSearch(NSString *root, int depth, NSMutableArray *found) {
+// Existance Macro, which Fuzzy Macro came from, starts with e_macro.command and keeps its data in settings.
+static BOOL FMIsExistance(NSString *path) {
     NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL directory = NO;
+    return [fm fileExistsAtPath:[path stringByAppendingPathComponent:@"e_macro.command"]]
+        && [fm fileExistsAtPath:[path stringByAppendingPathComponent:@"settings"] isDirectory:&directory] && directory;
+}
+
+// Looks for Fuzzy Macro and Existance Macro folders under root, depth folders down. A match isn't searched further.
+static void FMSearch(NSString *root, int depth, NSMutableArray *found, NSMutableArray *existance) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    // Downloads of it are named after the repository, like bss-macro-py-main.
+    if ([root.lastPathComponent.lowercaseString hasPrefix:@"bss-macro-py"] && FMIsExistance(root)) return [existance addObject:root];
     if (FMIsMacro(root)) return [found addObject:root];
     if (depth == 0) return;
     for (NSString *name in [fm contentsOfDirectoryAtPath:root error:nil]) {
@@ -453,22 +463,28 @@ static void FMSearch(NSString *root, int depth, NSMutableArray *found) {
         NSString *path = [root stringByAppendingPathComponent:name];
         // Links are skipped so a loop can't trap the search.
         NSDictionary *attributes = [fm attributesOfItemAtPath:path error:nil];
-        if ([attributes[NSFileType] isEqualToString:NSFileTypeDirectory]) FMSearch(path, depth - 1, found);
+        if ([attributes[NSFileType] isEqualToString:NSFileTypeDirectory]) FMSearch(path, depth - 1, found, existance);
     }
 }
 
-- (NSArray<NSString *> *)findInstallationsWithProgress:(FMProgress)progress {
+- (NSArray<NSString *> *)findInstallationsWithProgress:(FMProgress)progress existance:(NSMutableArray<NSString *> *)existance {
     NSString *home = NSHomeDirectory();
-    NSMutableArray *found = [NSMutableArray array];
+    NSMutableArray *found = [NSMutableArray array], *old = [NSMutableArray array];
     // Downloads, the Desktop and Documents hold the unzipped folder, sometimes inside another folder.
     NSArray *places = @[@[@"Desktop", @3], @[@"Documents", @3], @[@"Downloads", @3], @[@"your home folder", @1], @[@"Applications", @1]];
     for (NSUInteger i = 0; i < places.count; i++) {
         NSString *name = places[i][0];
         if (progress) progress((double)i / places.count, [@"Looking in " stringByAppendingString:name]);
         NSString *root = i < 3 ? [home stringByAppendingPathComponent:name] : i == 3 ? home : @"/Applications";
-        FMSearch(root, [places[i][1] intValue], found);
+        FMSearch(root, [places[i][1] intValue], found, old);
     }
     if (progress) progress(1, @"");
+
+    NSArray *handled = [self settings][@"existance"] ?: @[];
+    for (NSString *path in old) {
+        NSString *real = path.stringByResolvingSymlinksInPath;
+        if (![handled containsObject:real] && ![existance containsObject:real]) [existance addObject:real];
+    }
 
     NSMutableSet *known = [NSMutableSet setWithArray:[self settings][@"seen"] ?: @[]];
     for (FMInstance *instance in [self instances]) {
@@ -515,6 +531,35 @@ static void FMSearch(NSString *root, int depth, NSMutableArray *found) {
         [self saveSettings:settings];
     }
     return instance;
+}
+
+#pragma mark Existance Macro
+
+- (BOOL)isExistanceMacro:(NSString *)path {
+    return FMIsExistance(path);
+}
+
+// What the original migration script keeps.
+- (BOOL)copyExistanceData:(NSString *)path into:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    progress(-1, @"Copying your Existance Macro data");
+    for (NSString *relative in @[@"settings/profiles", @"settings/patterns", @"settings/generalsettings.txt",
+                                 @"src/data/user", @"src/data/models"]) {
+        // Resolved, so a folder the user linked elsewhere is copied rather than shared.
+        NSString *source = [path stringByAppendingPathComponent:relative].stringByResolvingSymlinksInPath;
+        if (![fm fileExistsAtPath:source]) continue;
+        NSString *target = [instance.macroPath stringByAppendingPathComponent:relative];
+        if (![fm createDirectoryAtPath:target.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:error]
+            || ![fm copyItemAtPath:source toPath:target error:error]) return NO;
+    }
+    return YES;
+}
+
+- (void)ignoreExistance:(NSString *)path {
+    NSMutableDictionary *settings = [self settings];
+    NSArray *handled = settings[@"existance"] ?: @[];
+    settings[@"existance"] = [handled arrayByAddingObject:path.stringByResolvingSymlinksInPath];
+    [self saveSettings:settings];
 }
 
 - (BOOL)renameInstance:(FMInstance *)instance to:(NSString *)name error:(NSError **)error {

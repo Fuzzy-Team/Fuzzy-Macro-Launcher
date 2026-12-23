@@ -69,7 +69,16 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 - (FMInstance *)createInstanceNamed:(NSString *)name error:(NSError **)error;
 // Fuzzy Macro folders already on this Mac that aren't instances yet (and weren't removed earlier). This
 // walks folders, so call it off the main thread. progress, if given, is told which folder it's in.
-- (NSArray<NSString *> *)findInstallationsWithProgress:(FMProgress)progress;
+// existance, if given, collects the Existance Macro folders (bss-macro-py with e_macro.command) the walk
+// passes that haven't been migrated or dismissed.
+- (NSArray<NSString *> *)findInstallationsWithProgress:(FMProgress)progress existance:(NSMutableArray<NSString *> *)existance;
+// Whether the folder is an Existance Macro, whatever it's called.
+- (BOOL)isExistanceMacro:(NSString *)path;
+// Copies the user's profiles, patterns, settings and AI models into the instance. Install a version into it
+// afterwards, which keeps them. The Existance folder isn't changed.
+- (BOOL)copyExistanceData:(NSString *)path into:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error;
+// Stops suggesting the folder.
+- (void)ignoreExistance:(NSString *)path;
 // Makes instances of those folders, and remembers them so removing one keeps it gone.
 - (NSArray<FMInstance *> *)adoptInstallations:(NSArray<NSString *> *)paths;
 // An instance for a folder the user picked, or the one it already has. nil with error when it isn't Fuzzy Macro.
