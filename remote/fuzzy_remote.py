@@ -51,14 +51,70 @@ def encode(data):
     return base64.b64encode(data).decode()
 
 
-def pair(base, code, name, host=False):
+def pair(base, code, name, host=False, machine=None):
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
     key = ec.generate_private_key(ec.SECP256R1())
     pub = key.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
     extra = {"host": "yes"} if host else {}
+    if machine:
+        extra["machine"] = machine
     result = post(base + "/api/device/pair", name=name, code=code, pub=encode(pub), **extra)
     return dict(base=base, id=result["id"], secret=hex(key.private_numbers().private_value))
+
+
+class PairingError(Exception):
+    pass
+
+
+def lock_pairing(file):
+    """Hold the file until it closes, so only one pairing runs per folder."""
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            file.seek(1024)
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise PairingError("Another pairing is already running. Wait for it to finish and try again.")
+
+
+def pair_computer(base, code, name, root, store):
+    """Pair this computer and save its key.
+
+    Launcher treats remote-computer-id as a sign that the computer is paired, so a new ID
+    stays in remote-pairing until the key is saved. A retry reuses it.
+    """
+    import uuid
+    path = root / "remote-computer-id"
+    with (root / "remote-pairing").open("a+", encoding="ascii") as pending:
+        lock_pairing(pending)
+        try:
+            pending.seek(0)
+            source = path.read_text(encoding="ascii") if path.exists() else pending.read(64)
+            machine = uuid.UUID(hex=source).hex
+        except (OSError, ValueError):
+            machine = None
+        if not machine and not path.exists():
+            machine = uuid.uuid4().hex
+            pending.seek(0)
+            pending.truncate()
+            pending.write(machine)
+            pending.flush()
+        record = pair(base, code, name, host=True, machine=machine)
+        try:
+            store.set_password(SERVICE, account(root), json.dumps(record))
+        except Exception:
+            raise PairingError("Could not save the key. Get a new code and try again.")
+        try:
+            with path.open("x", encoding="ascii") as output:
+                output.write(machine or "")
+        except OSError:
+            pass
+        pending.seek(0)
+        pending.truncate()
 
 
 def instance_credentials(instance, record=None):
@@ -297,6 +353,18 @@ def scrub(value, depth=0):
     return value
 
 
+def hide_links(value):
+    """Hide links and long tokens in log text, such as the stream key or a private server link."""
+    import re
+    if isinstance(value, str):
+        return re.sub(r"(?i)https?://\S+|[A-Za-z0-9_.-]{32,}", "[hidden]", value)
+    if isinstance(value, dict):
+        return {k: hide_links(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [hide_links(v) for v in value]
+    return value
+
+
 def clean_args(value, depth=0):
     """Reject secrets and anything that is not plain JSON."""
     if depth > 16:
@@ -339,7 +407,8 @@ def tee_events(gui):
             if MIRROR_SEEN[1] and time.monotonic() - MIRROR_SEEN[0] < 60:
                 data = json.loads(msg) if isinstance(msg, str) else msg
                 if isinstance(data, dict) and data.get("name") in MIRROR_PUSH:
-                    MIRROR_EVENTS.append({"name": data["name"], "args": scrub(data.get("args", []))})
+                    args = scrub(data.get("args", []))
+                    MIRROR_EVENTS.append({"name": data["name"], "args": hide_links(args) if data["name"] == "log" else args})
         except Exception:
             pass
         return send(ws, msg)
@@ -391,6 +460,8 @@ def mirror(gui, msg, instance, primary, seen):
             if not callable(function):
                 raise ValueError("missing")
             value = scrub(function(*args))
+            if fn == "getRecentLogs":
+                value = hide_links(value)
             json.dumps(value, allow_nan=False)
             wrote = wrote or fn in MIRROR_WRITE
             results.append({"value": value})
@@ -484,13 +555,8 @@ def access(instance):
 
 
 def recent_rows(gui):
-    import re
-
-    def clean(value):
-        return re.sub(r"(?i)https?://\S+|[A-Za-z0-9_.-]{32,}", "[hidden]", str(value))[:240]
-
     logs = getattr(gui, "getRecentLogs", lambda: [])()
-    return [{key: clean(row.get(key, "")) for key in ("title", "desc", "time", "color")}
+    return [{key: hide_links(str(row.get(key, "")))[:240] for key in ("title", "desc", "time", "color")}
             for row in logs[-20:] if isinstance(row, dict)]
 
 
@@ -875,9 +941,9 @@ def launcher_pair(root):
         name = (data.get("name") or "").strip() or computer_name()
         if not name or len(name) > 48 or len(code) != 32 or any(c not in "0123456789abcdef" for c in code):
             return "Enter the 32-character code from Pair computer."
-        store = vault()
-        slot = account(root)
-        record = pair(API, code, name, host=True)
+        pair_computer(API, code, name, root, vault())
+    except PairingError as error:
+        return str(error)
     except urllib.error.HTTPError as error:
         if error.code == 409:
             return "Device limit reached. Revoke an unused computer and get a new code."
@@ -888,10 +954,6 @@ def launcher_pair(root):
         return "Pairing failed. Get a new code from your own dashboard and try again."
     except (OSError, ValueError, KeyError):
         return "Could not reach Fuzzy Remote. Check your connection and try again."
-    try:
-        store.set_password(SERVICE, slot, json.dumps(record))
-    except Exception:
-        return "Could not save the key. Revoke the new device on the dashboard and try again."
     return None
 
 
@@ -914,11 +976,9 @@ if __name__ == "__main__":
         monitor(args.instance, args.monitor)
         sys.exit(0)
     store = vault()
-    slot = account(args.instance)
     if args.forget:
-        store.delete_password(SERVICE, slot)
+        store.delete_password(SERVICE, account(args.instance))
     else:
         name = input("Computer name: ").strip() or computer_name()
-        record = pair(LOCAL if args.local else API, getpass.getpass("Pairing code: ").strip(), name, host=True)
-        store.set_password(SERVICE, slot, json.dumps(record))
+        pair_computer(LOCAL if args.local else API, getpass.getpass("Pairing code: ").strip(), name, args.instance, store)
         print("Paired. Every instance on this computer now appears on the dashboard.")
