@@ -128,7 +128,9 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     FMButton *_updateButton;
     BOOL _checking;
     // Offered when a newer launcher is out. Once its update is on the way, quitting doesn't ask.
-    FMButton *_launcherButton;
+    FMButton *_launcherButton, *_migrateButton;
+    // Existance Macro folders found on this Mac that haven't been migrated or dismissed.
+    NSArray<NSString *> *_existance;
     FMLauncherUpdate *_launcherUpdate;
     BOOL _updatingLauncher;
     // The macro's state in the menu bar, when that's turned on.
@@ -278,12 +280,16 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     _launcherButton = [[FMButton alloc] initWithTitle:@"Update Launcher" style:FMButtonPrimary target:self action:@selector(updateLauncher:)];
     _launcherButton.compact = YES;
     _launcherButton.hidden = YES;
-    NSStackView *sidebarTools = [NSStackView stackViewWithViews:@[_launcherButton, _profilesButton, _remoteButton, _settingsButton]];
+    _migrateButton = [[FMButton alloc] initWithTitle:@"Migrate Existance Macro" style:FMButtonPrimary target:self action:@selector(migrateFound:)];
+    _migrateButton.compact = YES;
+    _migrateButton.hidden = YES;
+    NSStackView *sidebarTools = [NSStackView stackViewWithViews:@[_migrateButton, _launcherButton, _profilesButton, _remoteButton, _settingsButton]];
     sidebarTools.orientation = NSUserInterfaceLayoutOrientationVertical;
     sidebarTools.spacing = 2;
     sidebarTools.translatesAutoresizingMaskIntoConstraints = NO;
     for (NSView *view in sidebarTools.views) [view.widthAnchor constraintEqualToAnchor:sidebarTools.widthAnchor].active = YES;
     [sidebarTools setCustomSpacing:10 afterView:_launcherButton];
+    [sidebarTools setCustomSpacing:10 afterView:_migrateButton];
 
     _title = FMLabel(@"", 30, @"SemiBold", FMText);
     _subtitle = FMLabel(@"", 14, @"Regular", FMDim);
@@ -615,6 +621,8 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     _launcherButton.hidden = !_launcherUpdate;
     if (_launcherUpdate) _launcherButton.title = [@"Update Launcher to " stringByAppendingString:_launcherUpdate.version];
     _launcherButton.enabled = !_busy;
+    _migrateButton.hidden = !_existance.count || !_launcher.platform;
+    _migrateButton.enabled = !_busy && _setup.hidden;
     for (FMButton *button in _logButtons) button.enabled = ready && !_busy;
     FMRelease *update = ready ? [self updateFor:instance] : nil;
     _updateButton.hidden = !update;
@@ -1008,7 +1016,8 @@ static BOOL FMIsCommitHash(NSString *text) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self->_setup scanProgress:fraction message:message]; });
     };
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSArray *found = [self->_launcher findInstallationsWithProgress:progress];
+        NSMutableArray *existance = [NSMutableArray array];
+        NSArray *found = [self->_launcher findInstallationsWithProgress:progress existance:existance];
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_scanning = NO;
             NSArray *added = found.count ? [self->_launcher adoptInstallations:found] : @[];
@@ -1020,6 +1029,12 @@ static BOOL FMIsCommitHash(NSString *text) {
                                                  : [NSString stringWithFormat:@"Added %lu Fuzzy Macros found on this Mac.", (unsigned long)added.count]];
                 result = [NSString stringWithFormat:@"Added %@ to the sidebar.", [[added valueForKey:@"name"] componentsJoinedByString:@", "]];
             }
+            self->_existance = existance;
+            if (existance.count) {
+                NSString *hint = @"Found Existance Macro. Use Migrate Existance Macro in the sidebar after setup.";
+                result = added.count ? [NSString stringWithFormat:@"%@ %@", result, hint] : hint;
+            }
+            [self refresh];
             [self->_setup scanFinished:result];
         });
     });
@@ -1056,11 +1071,107 @@ static BOOL FMIsCommitHash(NSString *text) {
     [self reloadSelecting:instance.folder];
 }
 
+#pragma mark - Existance Macro
+
+- (void)migrateFound:(id)sender {
+    NSString *path = _existance.firstObject;
+    if (!path) return;
+    NSAlert *alert = FMAlert();
+    alert.messageText = @"Migrate your Existance Macro?";
+    alert.informativeText = [NSString stringWithFormat:@"%@\n\nThe launcher makes a new Fuzzy Macro instance and copies your profiles, "
+                             "patterns, settings and AI models into it. Your Existance Macro folder isn't changed.",
+                             path.stringByAbbreviatingWithTildeInPath];
+    [alert addButtonWithTitle:@"Continue"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert addButtonWithTitle:@"Don't Suggest This"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        // After the sheet is gone, so the version picker doesn't open over it.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (response == NSAlertFirstButtonReturn) [self migrate:path];
+            else if (response == NSAlertThirdButtonReturn) [self forgetExistance:path];
+        });
+    }];
+}
+
+- (void)chooseExistance:(id)sender {
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.canChooseDirectories = YES;
+    panel.canChooseFiles = NO;
+    panel.message = @"Choose your Existance Macro folder. Its profiles, patterns, settings and AI models are copied, "
+                     "and the folder isn't changed.";
+    panel.prompt = @"Migrate";
+    if (_existance.count) panel.directoryURL = [NSURL fileURLWithPath:_existance.firstObject.stringByDeletingLastPathComponent];
+    if ([panel runModal] != NSModalResponseOK) return;
+    if (![_launcher isExistanceMacro:panel.URL.path]) {
+        return [self alert:@"Couldn't migrate that folder"
+                      info:@"That folder doesn't have Existance Macro in it. Pick the folder that holds e_macro.command."];
+    }
+    [self migrate:panel.URL.path.stringByResolvingSymlinksInPath];
+}
+
+- (void)forgetExistance:(NSString *)path {
+    [_launcher ignoreExistance:path];
+    NSMutableArray *rest = [_existance mutableCopy];
+    [rest removeObject:path];
+    _existance = rest;
+    [self refresh];
+}
+
+- (void)migrate:(NSString *)path {
+    [self withReleases:^{
+        NSString *name = @"Fuzzy Macro";
+        for (int n = 2; [[self->_instances valueForKey:@"name"] containsObject:name]; n++) name = [NSString stringWithFormat:@"Fuzzy Macro %d", n];
+        BOOL commit = NO, beta = NO;
+        NSString *choice = [self pickVersion:@"Migrate Existance Macro" button:@"Migrate" instance:nil name:&name onCommit:NO commit:&commit beta:&beta];
+        if (!choice) return;
+        NSError *error = nil;
+        FMInstance *instance = [self->_launcher createInstanceNamed:name error:&error];
+        if (!instance) return [self alert:@"Couldn't create the instance" info:error.localizedDescription];
+        if (beta) {
+            instance.beta = YES;
+            [instance save];
+        }
+        [self showInstances];
+        [self reloadSelecting:instance.folder];
+        [self work:^BOOL(FMProgress progress, NSError **failure) {
+            // The data goes in first, so the install treats it as the user's own and keeps it.
+            if (![self->_launcher copyExistanceData:path into:instance progress:progress error:failure]) return NO;
+            return commit ? [self->_launcher installCommit:choice into:instance progress:progress error:failure]
+                          : [self->_launcher installRelease:choice into:instance progress:progress error:failure];
+        } done:^(BOOL ok) {
+            // Only copies are in it, so a failed one is removed.
+            if (!ok) return (void)[[NSFileManager defaultManager] removeItemAtPath:instance.path error:nil];
+            [self forgetExistance:path];
+            [self setStatus:@"Migrated your Existance Macro."];
+            [self offerToRemoveExistanceEnvironment];
+        }];
+    }];
+}
+
+// Existance's Python environment. Fuzzy Macro doesn't use it.
+- (void)offerToRemoveExistanceEnvironment {
+    NSString *environment = [NSHomeDirectory() stringByAppendingPathComponent:@"bss-macro-env"];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:environment]) return;
+    NSAlert *alert = FMAlert();
+    alert.messageText = @"Remove the Existance Macro environment?";
+    alert.informativeText = @"Fuzzy Macro doesn't use bss-macro-env in your home folder. Keep it if you still want to run Existance Macro.";
+    [alert addButtonWithTitle:@"Keep"];
+    [alert addButtonWithTitle:@"Move to Trash"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSAlertSecondButtonReturn) return;
+        NSError *error = nil;
+        if (![[NSFileManager defaultManager] trashItemAtURL:[NSURL fileURLWithPath:environment] resultingItemURL:nil error:&error]) {
+            dispatch_async(dispatch_get_main_queue(), ^{ [self alert:@"Couldn't remove it" info:error.localizedDescription]; });
+        }
+    }];
+}
+
 - (void)showAddMenu:(NSButton *)sender {
     NSMenu *menu = [NSMenu new];
     [menu addItemWithTitle:@"New Instance…" action:@selector(newInstance:) keyEquivalent:@""].target = self;
     [menu addItemWithTitle:@"Add Existing…" action:@selector(addExisting:) keyEquivalent:@""].target = self;
     [menu addItemWithTitle:@"Restore a Backup…" action:@selector(restoreBackup:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"Migrate Existance Macro…" action:@selector(chooseExistance:) keyEquivalent:@""].target = self;
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, NSHeight(sender.bounds) + 4) inView:sender];
 }
 
@@ -1913,7 +2024,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     SEL action = item.action;
     if (action == @selector(toggleMenuBar:)) item.state = [self menuBarOn] ? NSControlStateValueOn : NSControlStateValueOff;
     if (action == @selector(showSettings:)) return _launcher.platform && _setup.hidden;
-    if (action == @selector(newInstance:) || action == @selector(addExisting:)) return _launcher.platform && _setup.hidden && !_busy;
+    if (action == @selector(newInstance:) || action == @selector(addExisting:) || action == @selector(chooseExistance:)) return _launcher.platform && _setup.hidden && !_busy;
     BOOL ready = _launcher.platform && [self selected] && _setup.hidden && !_busy;
     if (action == @selector(restoreBackup:)) return _launcher.platform && _setup.hidden && !_busy;
     if (action == @selector(openFolder:) || action == @selector(healthCheck:) || action == @selector(runHistory:) || action == @selector(schedule:) ||
