@@ -51,14 +51,32 @@ def encode(data):
     return base64.b64encode(data).decode()
 
 
-def pair(base, code, name, host=False):
+def pair(base, code, name, host=False, machine=None):
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
     key = ec.generate_private_key(ec.SECP256R1())
     pub = key.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
     extra = {"host": "yes"} if host else {}
+    if machine:
+        extra["machine"] = machine
     result = post(base + "/api/device/pair", name=name, code=code, pub=encode(pub), **extra)
     return dict(base=base, id=result["id"], secret=hex(key.private_numbers().private_value))
+
+
+def pair_computer(base, code, name, root):
+    path = root / "remote-computer-id"
+    created = not path.exists()
+    try:
+        machine = computer_id(root)
+    except (OSError, ValueError):
+        machine = None
+    try:
+        return pair(base, code, name, host=True, machine=machine)
+    except Exception:
+        # Launcher treats this file as a sign that the computer is paired.
+        if created and path.exists():
+            path.unlink()
+        raise
 
 
 def instance_credentials(instance, record=None):
@@ -297,6 +315,18 @@ def scrub(value, depth=0):
     return value
 
 
+def hide_links(value):
+    """Hide links and long tokens in log text, such as the stream key or a private server link."""
+    import re
+    if isinstance(value, str):
+        return re.sub(r"(?i)https?://\S+|[A-Za-z0-9_.-]{32,}", "[hidden]", value)
+    if isinstance(value, dict):
+        return {k: hide_links(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [hide_links(v) for v in value]
+    return value
+
+
 def clean_args(value, depth=0):
     """Reject secrets and anything that is not plain JSON."""
     if depth > 16:
@@ -339,7 +369,8 @@ def tee_events(gui):
             if MIRROR_SEEN[1] and time.monotonic() - MIRROR_SEEN[0] < 60:
                 data = json.loads(msg) if isinstance(msg, str) else msg
                 if isinstance(data, dict) and data.get("name") in MIRROR_PUSH:
-                    MIRROR_EVENTS.append({"name": data["name"], "args": scrub(data.get("args", []))})
+                    args = scrub(data.get("args", []))
+                    MIRROR_EVENTS.append({"name": data["name"], "args": hide_links(args) if data["name"] == "log" else args})
         except Exception:
             pass
         return send(ws, msg)
@@ -391,6 +422,8 @@ def mirror(gui, msg, instance, primary, seen):
             if not callable(function):
                 raise ValueError("missing")
             value = scrub(function(*args))
+            if fn == "getRecentLogs":
+                value = hide_links(value)
             json.dumps(value, allow_nan=False)
             wrote = wrote or fn in MIRROR_WRITE
             results.append({"value": value})
@@ -484,13 +517,8 @@ def access(instance):
 
 
 def recent_rows(gui):
-    import re
-
-    def clean(value):
-        return re.sub(r"(?i)https?://\S+|[A-Za-z0-9_.-]{32,}", "[hidden]", str(value))[:240]
-
     logs = getattr(gui, "getRecentLogs", lambda: [])()
-    return [{key: clean(row.get(key, "")) for key in ("title", "desc", "time", "color")}
+    return [{key: hide_links(str(row.get(key, "")))[:240] for key in ("title", "desc", "time", "color")}
             for row in logs[-20:] if isinstance(row, dict)]
 
 
@@ -584,20 +612,23 @@ def computer_name():
     return name[:48]
 
 
-def computer_info(instance):
+def computer_id(root):
     import uuid
+    path = root / "remote-computer-id"
+    if not path.exists():
+        try:
+            with path.open("x", encoding="ascii") as output:
+                output.write(uuid.uuid4().hex)
+        except FileExistsError:
+            pass
+    return uuid.UUID(hex=path.read_text(encoding="ascii")).hex
+
+
+def computer_info(instance):
     if not instance:
         return {}
     try:
-        path = instance.parent / "remote-computer-id"
-        if not path.exists():
-            try:
-                with path.open("x", encoding="ascii") as output:
-                    output.write(uuid.uuid4().hex)
-            except FileExistsError:
-                pass
-        identity = uuid.UUID(hex=path.read_text(encoding="ascii")).hex
-        return {"machine": identity, "computer": computer_name()}
+        return {"machine": computer_id(instance.parent), "computer": computer_name()}
     except (OSError, ValueError):
         return {}
 
@@ -877,7 +908,7 @@ def launcher_pair(root):
             return "Enter the 32-character code from Pair computer."
         store = vault()
         slot = account(root)
-        record = pair(API, code, name, host=True)
+        record = pair_computer(API, code, name, root)
     except urllib.error.HTTPError as error:
         if error.code == 409:
             return "Device limit reached. Revoke an unused computer and get a new code."
@@ -919,6 +950,7 @@ if __name__ == "__main__":
         store.delete_password(SERVICE, slot)
     else:
         name = input("Computer name: ").strip() or computer_name()
-        record = pair(LOCAL if args.local else API, getpass.getpass("Pairing code: ").strip(), name, host=True)
+        record = pair_computer(LOCAL if args.local else API, getpass.getpass("Pairing code: ").strip(), name,
+                               args.instance)
         store.set_password(SERVICE, slot, json.dumps(record))
         print("Paired. Every instance on this computer now appears on the dashboard.")
