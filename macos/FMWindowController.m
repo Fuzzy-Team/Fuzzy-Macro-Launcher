@@ -3,6 +3,8 @@
 #import "FMLauncher.h"
 #import "FMStyle.h"
 #import "FMPermissions.h"
+#import <ApplicationServices/ApplicationServices.h>
+#import <Carbon/Carbon.h>
 #import "FMSetupView.h"
 #import "FMProfilesView.h"
 #import "FMSettingsView.h"
@@ -25,6 +27,30 @@ static NSAlert *FMAlert(void) {
     NSAlert *alert = [NSAlert new];
     alert.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameVibrantDark];
     return alert;
+}
+
+// The macro matches colors on screen, which needs the main display on sRGB. A profile already named sRGB stays.
+static void FMUseSRGBDisplay(void) {
+    CFUUIDRef display = CGDisplayCreateUUIDFromDisplayID(CGMainDisplayID());
+    if (!display) return;
+    NSDictionary *info = CFBridgingRelease(ColorSyncDeviceCopyDeviceInfo(kColorSyncDisplayDeviceClass, display));
+    NSURL *current = info[(__bridge NSString *)kColorSyncCustomProfiles][@"1"];
+    NSURL *sRGB = [NSURL fileURLWithPath:@"/System/Library/ColorSync/Profiles/sRGB Profile.icc"];
+    if (![current.lastPathComponent containsString:@"sRGB"]) {
+        NSDictionary *profiles = @{(__bridge NSString *)kColorSyncDeviceDefaultProfileID: sRGB};
+        ColorSyncDeviceSetCustomProfiles(kColorSyncDisplayDeviceClass, display, (__bridge CFDictionaryRef)profiles);
+    }
+    CFRelease(display);
+}
+
+// The macro's key presses assume the ABC layout. Adds it if it isn't turned on, and switches to it.
+static void FMUseABCKeyboard(void) {
+    NSDictionary *wanted = @{(__bridge NSString *)kTISPropertyInputSourceID: @"com.apple.keylayout.ABC"};
+    NSArray *sources = CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)wanted, true));
+    if (!sources.count) return;
+    TISInputSourceRef abc = (__bridge TISInputSourceRef)sources.firstObject;
+    TISEnableInputSource(abc);
+    TISSelectInputSource(abc);
 }
 
 // What's new in a release, to scroll through under an alert's text.
@@ -1140,6 +1166,8 @@ static BOOL FMIsCommitHash(NSString *text) {
 }
 
 - (void)start:(FMInstance *)instance python:(NSString *)python addon:(NSString *)addon autostart:(BOOL)autostart {
+    FMUseSRGBDisplay();
+    FMUseABCKeyboard();
     [[NSFileManager defaultManager] createFileAtPath:instance.logPath contents:nil attributes:nil];
     // Appending keeps the macro's next lines at the start of the log after Clear empties it.
     int logFile = open(instance.logPath.fileSystemRepresentation, O_WRONLY | O_APPEND);

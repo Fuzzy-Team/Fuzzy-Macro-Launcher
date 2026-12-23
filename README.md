@@ -4,6 +4,8 @@ Installs and runs Fuzzy Macro without setting up Python by hand. Make an instanc
 
 Every instance uses `fuzzy-macro-env` in your home folder, the same Python environment `run_macro` uses. If you already have one, the launcher uses it. If not, it downloads one, and `run_macro` works with it too.
 
+On a Mac, each launch sets the main display to the sRGB color profile and switches the keyboard to ABC, which the macro needs. They stay that way after it closes.
+
 Runs on macOS 10.12 and later (Intel and Apple Silicon) and on 64-bit Windows 10 and 11.
 
 ## Download
