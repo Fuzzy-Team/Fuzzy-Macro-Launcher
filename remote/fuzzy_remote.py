@@ -63,20 +63,58 @@ def pair(base, code, name, host=False, machine=None):
     return dict(base=base, id=result["id"], secret=hex(key.private_numbers().private_value))
 
 
-def pair_computer(base, code, name, root):
+class PairingError(Exception):
+    pass
+
+
+def lock_pairing(file):
+    """Hold the file until it closes, so only one pairing runs per folder."""
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            file.seek(1024)
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise PairingError("Another pairing is already running. Wait for it to finish and try again.")
+
+
+def pair_computer(base, code, name, root, store):
+    """Pair this computer and save its key.
+
+    Launcher treats remote-computer-id as a sign that the computer is paired, so a new ID
+    stays in remote-pairing until the key is saved. A retry reuses it.
+    """
+    import uuid
     path = root / "remote-computer-id"
-    created = not path.exists()
-    try:
-        machine = computer_id(root)
-    except (OSError, ValueError):
-        machine = None
-    try:
-        return pair(base, code, name, host=True, machine=machine)
-    except Exception:
-        # Launcher treats this file as a sign that the computer is paired.
-        if created and path.exists():
-            path.unlink()
-        raise
+    with (root / "remote-pairing").open("a+", encoding="ascii") as pending:
+        lock_pairing(pending)
+        try:
+            pending.seek(0)
+            source = path.read_text(encoding="ascii") if path.exists() else pending.read(64)
+            machine = uuid.UUID(hex=source).hex
+        except (OSError, ValueError):
+            machine = None
+        if not machine and not path.exists():
+            machine = uuid.uuid4().hex
+            pending.seek(0)
+            pending.truncate()
+            pending.write(machine)
+            pending.flush()
+        record = pair(base, code, name, host=True, machine=machine)
+        try:
+            store.set_password(SERVICE, account(root), json.dumps(record))
+        except Exception:
+            raise PairingError("Could not save the key. Get a new code and try again.")
+        try:
+            with path.open("x", encoding="ascii") as output:
+                output.write(machine or "")
+        except OSError:
+            pass
+        pending.seek(0)
+        pending.truncate()
 
 
 def instance_credentials(instance, record=None):
@@ -612,23 +650,20 @@ def computer_name():
     return name[:48]
 
 
-def computer_id(root):
-    import uuid
-    path = root / "remote-computer-id"
-    if not path.exists():
-        try:
-            with path.open("x", encoding="ascii") as output:
-                output.write(uuid.uuid4().hex)
-        except FileExistsError:
-            pass
-    return uuid.UUID(hex=path.read_text(encoding="ascii")).hex
-
-
 def computer_info(instance):
+    import uuid
     if not instance:
         return {}
     try:
-        return {"machine": computer_id(instance.parent), "computer": computer_name()}
+        path = instance.parent / "remote-computer-id"
+        if not path.exists():
+            try:
+                with path.open("x", encoding="ascii") as output:
+                    output.write(uuid.uuid4().hex)
+            except FileExistsError:
+                pass
+        identity = uuid.UUID(hex=path.read_text(encoding="ascii")).hex
+        return {"machine": identity, "computer": computer_name()}
     except (OSError, ValueError):
         return {}
 
@@ -906,9 +941,9 @@ def launcher_pair(root):
         name = (data.get("name") or "").strip() or computer_name()
         if not name or len(name) > 48 or len(code) != 32 or any(c not in "0123456789abcdef" for c in code):
             return "Enter the 32-character code from Pair computer."
-        store = vault()
-        slot = account(root)
-        record = pair_computer(API, code, name, root)
+        pair_computer(API, code, name, root, vault())
+    except PairingError as error:
+        return str(error)
     except urllib.error.HTTPError as error:
         if error.code == 409:
             return "Device limit reached. Revoke an unused computer and get a new code."
@@ -919,10 +954,6 @@ def launcher_pair(root):
         return "Pairing failed. Get a new code from your own dashboard and try again."
     except (OSError, ValueError, KeyError):
         return "Could not reach Fuzzy Remote. Check your connection and try again."
-    try:
-        store.set_password(SERVICE, slot, json.dumps(record))
-    except Exception:
-        return "Could not save the key. Revoke the new device on the dashboard and try again."
     return None
 
 
@@ -945,12 +976,9 @@ if __name__ == "__main__":
         monitor(args.instance, args.monitor)
         sys.exit(0)
     store = vault()
-    slot = account(args.instance)
     if args.forget:
-        store.delete_password(SERVICE, slot)
+        store.delete_password(SERVICE, account(args.instance))
     else:
         name = input("Computer name: ").strip() or computer_name()
-        record = pair_computer(LOCAL if args.local else API, getpass.getpass("Pairing code: ").strip(), name,
-                               args.instance)
-        store.set_password(SERVICE, slot, json.dumps(record))
+        pair_computer(LOCAL if args.local else API, getpass.getpass("Pairing code: ").strip(), name, args.instance, store)
         print("Paired. Every instance on this computer now appears on the dashboard.")

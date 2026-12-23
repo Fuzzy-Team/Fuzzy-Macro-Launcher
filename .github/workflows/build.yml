@@ -28,6 +28,7 @@ jobs:
           installer="build/macos/Fuzzy Macro Launcher.app/Contents/Resources/remote/install.py"
           "$python" -s "$installer"
           "$python" -s -c "import fuzzy_remote; assert fuzzy_remote.USER_AGENT.startswith('Fuzzy-Remote-Launcher/')"
+          "$python" -s -c "import fuzzy_remote as r, pathlib, tempfile, types, unittest; root = pathlib.Path(tempfile.mkdtemp()); r.pair = lambda *a, **k: {}; r.pair_computer('', '', '', root, types.SimpleNamespace(set_password=lambda *a: None)); assert len((root / 'remote-computer-id').read_text()) == 32; path = str(root / 'remote-pairing'); held = open(path, 'a+'); r.lock_pairing(held); unittest.TestCase().assertRaises(r.PairingError, r.lock_pairing, open(path, 'a+'))"
           PIP_NO_INDEX=1 "$python" -s "$installer"
       - uses: actions/upload-artifact@v4
         with:
@@ -53,6 +54,8 @@ jobs:
           & $python -s build/windows/remote/install.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -s -c "import fuzzy_remote; assert fuzzy_remote.USER_AGENT.startswith('Fuzzy-Remote-Launcher/')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -s -c "import fuzzy_remote as r, pathlib, tempfile, types, unittest; root = pathlib.Path(tempfile.mkdtemp()); r.pair = lambda *a, **k: {}; r.pair_computer('', '', '', root, types.SimpleNamespace(set_password=lambda *a: None)); assert len((root / 'remote-computer-id').read_text()) == 32; path = str(root / 'remote-pairing'); held = open(path, 'a+'); r.lock_pairing(held); unittest.TestCase().assertRaises(r.PairingError, r.lock_pairing, open(path, 'a+'))"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:PIP_NO_INDEX = "1"
           & $python -s build/windows/remote/install.py
