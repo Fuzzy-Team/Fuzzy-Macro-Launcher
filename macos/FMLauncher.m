@@ -451,6 +451,29 @@ static BOOL FMIsExistance(NSString *path) {
         && [fm fileExistsAtPath:[path stringByAppendingPathComponent:@"settings"] isDirectory:&directory] && directory;
 }
 
+// Copies source over target, following links so the copy doesn't depend on the original. A missing
+// source is skipped, and so is a link back to a folder that's being copied.
+static BOOL FMCopyContents(NSString *source, NSString *target, NSMutableSet *parents, NSError **error) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *real = source.stringByResolvingSymlinksInPath;
+    BOOL directory = NO;
+    if (![fm fileExistsAtPath:real isDirectory:&directory] || [parents containsObject:real]) return YES;
+    if (!directory) {
+        [fm removeItemAtPath:target error:nil];
+        return [fm createDirectoryAtPath:target.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:error]
+            && [fm copyItemAtPath:real toPath:target error:error];
+    }
+    if (![fm createDirectoryAtPath:target withIntermediateDirectories:YES attributes:nil error:error]) return NO;
+    NSArray *names = [fm contentsOfDirectoryAtPath:real error:error];
+    if (!names) return NO;
+    [parents addObject:real];
+    for (NSString *name in names) {
+        if (!FMCopyContents([real stringByAppendingPathComponent:name], [target stringByAppendingPathComponent:name], parents, error)) return NO;
+    }
+    [parents removeObject:real];
+    return YES;
+}
+
 // Looks for Fuzzy Macro and Existance Macro folders under root, depth folders down. A match isn't searched further.
 static void FMSearch(NSString *root, int depth, NSMutableArray *found, NSMutableArray *existance) {
     NSFileManager *fm = [NSFileManager defaultManager];
@@ -539,18 +562,28 @@ static void FMSearch(NSString *root, int depth, NSMutableArray *found, NSMutable
     return FMIsExistance(path);
 }
 
-// What the original migration script keeps.
+// What the original migration script keeps. The models go in after the install, which would
+// otherwise replace one that has the same name as a model in the release.
 - (BOOL)copyExistanceData:(NSString *)path into:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error {
-    NSFileManager *fm = [NSFileManager defaultManager];
+    return [self copyExistance:path items:@[@"settings/profiles", @"settings/patterns", @"settings/generalsettings.txt", @"src/data/user"]
+                          into:instance progress:progress error:error];
+}
+
+- (BOOL)copyExistanceModels:(NSString *)path into:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error {
+    return [self copyExistance:path items:@[@"src/data/models"] into:instance progress:progress error:error];
+}
+
+- (BOOL)copyExistance:(NSString *)path items:(NSArray<NSString *> *)items into:(FMInstance *)instance
+             progress:(FMProgress)progress error:(NSError **)error {
+    // It may have been moved since the search found it.
+    if (!FMIsExistance(path)) {
+        if (error) *error = FMError([NSString stringWithFormat:@"Existance Macro isn't in %@ anymore.", path.stringByAbbreviatingWithTildeInPath]);
+        return NO;
+    }
     progress(-1, @"Copying your Existance Macro data");
-    for (NSString *relative in @[@"settings/profiles", @"settings/patterns", @"settings/generalsettings.txt",
-                                 @"src/data/user", @"src/data/models"]) {
-        // Resolved, so a folder the user linked elsewhere is copied rather than shared.
-        NSString *source = [path stringByAppendingPathComponent:relative].stringByResolvingSymlinksInPath;
-        if (![fm fileExistsAtPath:source]) continue;
-        NSString *target = [instance.macroPath stringByAppendingPathComponent:relative];
-        if (![fm createDirectoryAtPath:target.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:error]
-            || ![fm copyItemAtPath:source toPath:target error:error]) return NO;
+    for (NSString *relative in items) {
+        if (!FMCopyContents([path stringByAppendingPathComponent:relative], [instance.macroPath stringByAppendingPathComponent:relative],
+                            [NSMutableSet set], error)) return NO;
     }
     return YES;
 }

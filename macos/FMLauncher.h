@@ -74,9 +74,11 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 - (NSArray<NSString *> *)findInstallationsWithProgress:(FMProgress)progress existance:(NSMutableArray<NSString *> *)existance;
 // Whether the folder is an Existance Macro, whatever it's called.
 - (BOOL)isExistanceMacro:(NSString *)path;
-// Copies the user's profiles, patterns, settings and AI models into the instance. Install a version into it
-// afterwards, which keeps them. The Existance folder isn't changed.
+// Copies the user's profiles, patterns and settings into the instance. Install a version into it
+// afterwards, which keeps them, then copy the models. The Existance folder isn't changed.
 - (BOOL)copyExistanceData:(NSString *)path into:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error;
+// Copies the user's AI models into the instance, over any the version installed.
+- (BOOL)copyExistanceModels:(NSString *)path into:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error;
 // Stops suggesting the folder.
 - (void)ignoreExistance:(NSString *)path;
 // Makes instances of those folders, and remembers them so removing one keeps it gone.

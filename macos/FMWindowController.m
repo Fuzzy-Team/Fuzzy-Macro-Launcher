@@ -1162,8 +1162,9 @@ static BOOL FMIsCommitHash(NSString *text) {
         [self work:^BOOL(FMProgress progress, NSError **failure) {
             // The data goes in first, so the install treats it as the user's own and keeps it.
             if (![self->_launcher copyExistanceData:path into:instance progress:progress error:failure]) return NO;
-            return commit ? [self->_launcher installCommit:choice into:instance progress:progress error:failure]
-                          : [self->_launcher installRelease:choice into:instance progress:progress error:failure];
+            BOOL installed = commit ? [self->_launcher installCommit:choice into:instance progress:progress error:failure]
+                                    : [self->_launcher installRelease:choice into:instance progress:progress error:failure];
+            return installed && [self->_launcher copyExistanceModels:path into:instance progress:progress error:failure];
         } done:^(BOOL ok) {
             // Only copies are in it, so a failed one is removed.
             if (!ok) return (void)[[NSFileManager defaultManager] removeItemAtPath:instance.path error:nil];
