@@ -747,7 +747,7 @@ static NSString *FMCurrentProfile(FMInstance *instance) {
 // The webhook, bot token and private server links a profile can hold. The macro's own profile export
 // empties the same ones.
 static BOOL FMIsSensitiveSetting(NSString *key, NSString *value) {
-    return [@[@"discord_bot_token", @"webhook_link", @"field_alt_webhook"] containsObject:key]
+    return [@[@"discord_bot_token", @"webhook_link", @"field_alt_webhook", @"pattern_sync_webhook"] containsObject:key]
         || ([key hasPrefix:@"tad_alt_"] && [key hasSuffix:@"_webhook"])
         || [key containsString:@"private_server_link"]
         || ([key hasPrefix:@"route_"] && [value hasPrefix:@"https://"]);

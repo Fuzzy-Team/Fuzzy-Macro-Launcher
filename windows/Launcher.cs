@@ -970,6 +970,7 @@ namespace FuzzyMacroLauncher
         static bool IsSensitiveSetting(string key, string value)
         {
             return key == "discord_bot_token" || key == "webhook_link" || key == "field_alt_webhook"
+                || key == "pattern_sync_webhook"
                 || (key.StartsWith("tad_alt_", StringComparison.Ordinal) && key.EndsWith("_webhook", StringComparison.Ordinal))
                 || key.Contains("private_server_link")
                 || (key.StartsWith("route_", StringComparison.Ordinal) && value.StartsWith("https://", StringComparison.Ordinal));
