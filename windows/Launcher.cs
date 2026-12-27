@@ -1707,7 +1707,9 @@ namespace FuzzyMacroLauncher
             // Repair puts the same version back, which isn't a version to go back to.
             var version = instance.Version;
             bool keep = version != null && (tag != version || instance.Commit != null);
-            InstallArchive(MacroRepo + "/archive/refs/tags/" + tag + ".zip", tag, "Downloading Fuzzy Macro " + tag, instance, keep, progress);
+            // The zip built for the release, which the macro's updater downloads too. Older releases have none.
+            InstallArchive(MacroRepo + "/releases/download/" + tag + "/Fuzzy-Macro-" + tag + ".zip",
+                MacroRepo + "/archive/refs/tags/" + tag + ".zip", tag, "Downloading Fuzzy Macro " + tag, instance, keep, progress);
             File.Delete(Instance.CommitMarker(instance.MacroPath));
             File.Delete(Path.Combine(instance.Path, "commit.txt"));
         }
@@ -1717,7 +1719,7 @@ namespace FuzzyMacroLauncher
         {
             var commit = instance.Commit;
             bool keep = instance.Version != null && !(commit != null && sha.StartsWith(commit, StringComparison.OrdinalIgnoreCase));
-            InstallArchive(MacroRepo + "/archive/" + sha + ".zip", sha, "Downloading Fuzzy Macro commit " + sha.Substring(0, 7), instance, keep, progress);
+            InstallArchive(MacroRepo + "/archive/" + sha + ".zip", null, sha, "Downloading Fuzzy Macro commit " + sha.Substring(0, 7), instance, keep, progress);
             File.Delete(Path.Combine(instance.Path, "commit.txt"));
             Instance.WriteCommit(sha, Instance.CommitMarker(instance.MacroPath));
         }
@@ -1761,10 +1763,11 @@ namespace FuzzyMacroLauncher
             return commits;
         }
 
-        void InstallArchive(string url, string name, string message, Instance instance, bool keepPrevious, Progress progress)
+        void InstallArchive(string url, string fallback, string name, string message, Instance instance, bool keepPrevious, Progress progress)
         {
             var zip = Path.Combine(Downloads, name + ".zip");
-            Download(url, zip, message, progress);
+            try { Download(url, zip, message, progress); }
+            catch (LauncherException) when (fallback != null) { Download(fallback, zip, message, progress); }
             progress(-1, "Installing files");
             var unpacked = Path.Combine(Downloads, Guid.NewGuid().ToString("N"));
             try

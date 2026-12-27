@@ -1519,10 +1519,12 @@ static NSArray<NSString *> *FMReleaseFiles(NSString *source) {
 // Puts a release's files into the instance. Files the previous install shipped and this one
 // doesn't are removed; the user's profiles and patterns are kept.
 - (BOOL)installRelease:(NSString *)tag into:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error {
-    NSString *url = [NSString stringWithFormat:@"%@/archive/refs/tags/%@.zip", MacroRepo, tag];
+    // The zip built for the release, which the macro's updater downloads too. Older releases have none.
+    NSString *url = [NSString stringWithFormat:@"%@/releases/download/%@/Fuzzy-Macro-%@.zip", MacroRepo, tag, tag];
+    NSString *sourceURL = [NSString stringWithFormat:@"%@/archive/refs/tags/%@.zip", MacroRepo, tag];
     // Repair puts the same version back, which isn't a version to go back to.
     BOOL keep = instance.version && (![tag isEqualToString:instance.version] || instance.commit);
-    BOOL ok = [self installArchive:url named:tag message:[@"Downloading Fuzzy Macro " stringByAppendingString:tag]
+    BOOL ok = [self installArchive:url or:sourceURL named:tag message:[@"Downloading Fuzzy Macro " stringByAppendingString:tag]
                               into:instance keepPrevious:keep progress:progress error:error];
     if (ok) {
         [[NSFileManager defaultManager] removeItemAtPath:FMCommitMarker(instance.macroPath) error:nil];
@@ -1534,18 +1536,19 @@ static NSArray<NSString *> *FMReleaseFiles(NSString *source) {
 - (BOOL)installCommit:(NSString *)sha into:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error {
     NSString *url = [NSString stringWithFormat:@"%@/archive/%@.zip", MacroRepo, sha];
     BOOL keep = instance.version && !(instance.commit && [sha hasPrefix:instance.commit]);
-    if (![self installArchive:url named:sha message:[@"Downloading Fuzzy Macro commit " stringByAppendingString:[sha substringToIndex:MIN(7, sha.length)]]
+    if (![self installArchive:url or:nil named:sha message:[@"Downloading Fuzzy Macro commit " stringByAppendingString:[sha substringToIndex:MIN(7, sha.length)]]
                          into:instance keepPrevious:keep progress:progress error:error]) return NO;
     [[NSFileManager defaultManager] removeItemAtPath:[instance.path stringByAppendingPathComponent:@"commit.txt"] error:nil];
     return FMWriteCommit(sha, FMCommitMarker(instance.macroPath), error);
 }
 
-- (BOOL)installArchive:(NSString *)url named:(NSString *)name message:(NSString *)message into:(FMInstance *)instance
+- (BOOL)installArchive:(NSString *)url or:(NSString *)fallback named:(NSString *)name message:(NSString *)message into:(FMInstance *)instance
           keepPrevious:(BOOL)keep progress:(FMProgress)progress error:(NSError **)error {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *downloads = [self.root stringByAppendingPathComponent:@"downloads"];
     NSString *zip = [downloads stringByAppendingPathComponent:[name stringByAppendingString:@".zip"]];
-    if (!FMDownloadFile(url, zip, message, progress, error)) return NO;
+    if (!FMDownloadFile(url, zip, message, progress, fallback ? nil : error)
+        && !(fallback && FMDownloadFile(fallback, zip, message, progress, error))) return NO;
 
     progress(-1, @"Installing files");
     NSString *unpacked = [downloads stringByAppendingPathComponent:[NSUUID UUID].UUIDString];
