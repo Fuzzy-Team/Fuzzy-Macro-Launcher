@@ -21,6 +21,7 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="..\remote\*.py;..\remote\requirements.txt" Link="remote\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="..\window\launch.py;..\window\window.js;..\assets\icon.png" LogicalName="%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\assets\fonts\*.ttf" LogicalName="%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup>

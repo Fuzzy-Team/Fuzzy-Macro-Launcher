@@ -9,7 +9,7 @@
 @end
 
 @implementation FMSettingsView {
-    NSButton *_menuBar, *_background, *_login, *_restart, *_notifications;
+    NSButton *_menuBar, *_background, *_login, *_windowBox, *_restart, *_notifications;
     NSTextField *_environmentDetail;
     FMButton *_checkButton, *_setupButton, *_environmentButton;
 }
@@ -98,6 +98,8 @@ static NSString *FMShortPath(NSString *path) {
     _menuBar = [NSButton checkboxWithTitle:@"" target:self action:@selector(menuBarChanged:)];
     _background = [NSButton checkboxWithTitle:@"" target:self action:@selector(backgroundChanged:)];
     _login = [NSButton checkboxWithTitle:@"" target:self action:@selector(loginChanged:)];
+    _windowBox = [NSButton checkboxWithTitle:@"" target:self action:@selector(windowChanged:)];
+    _windowBox.enabled = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 13;
     _restart = [NSButton checkboxWithTitle:@"" target:self action:@selector(restartChanged:)];
     _notifications = [NSButton checkboxWithTitle:@"" target:self action:@selector(notificationsChanged:)];
     _setupButton = [self button:@"Open Setup" action:@selector(setup:)];
@@ -109,6 +111,7 @@ static NSString *FMShortPath(NSString *path) {
         [self row:@"Show status in the menu bar" detail:@"See whether the macro is running, and launch it, without opening this window." control:_menuBar label:NULL],
         [self row:@"Open at startup" detail:@"Opens the launcher when you log in, so schedules still run after a restart." control:_login label:NULL],
         [self row:@"Stay open in the background" detail:@"Keep Remote and schedules active when you close the window. Reopen from the menu bar." control:_background label:NULL],
+        [self row:@"Open Fuzzy Macro in a launcher window" detail:(_windowBox.enabled ? @"Downloads Chromium on first use. Applies the next time you launch." : @"Requires macOS 13 or later.") control:_windowBox label:NULL],
         [self row:@"Restart the macro if it crashes" detail:@"Starts it again 10 seconds after it stops with an error, up to 3 times an hour." control:_restart label:NULL],
         [self row:@"Notifications" detail:@"Tells you when the macro stops with an error and when updates are out." control:_notifications label:NULL],
         [self row:@"Setup" detail:@"Permissions, and finding copies of Fuzzy Macro on this Mac." control:_setupButton label:NULL],
@@ -151,6 +154,7 @@ static NSString *FMShortPath(NSString *path) {
     _menuBar.state = self.menuBarOn && self.menuBarOn() ? NSControlStateValueOn : NSControlStateValueOff;
     _background.state = [_launcher boolSetting:@"stayOpen" fallback:NO] ? NSControlStateValueOn : NSControlStateValueOff;
     _login.state = _launcher.opensAtLogin ? NSControlStateValueOn : NSControlStateValueOff;
+    _windowBox.state = [_launcher boolSetting:@"launcherWindow" fallback:NO] ? NSControlStateValueOn : NSControlStateValueOff;
     _restart.state = [_launcher boolSetting:@"restartOnCrash" fallback:YES] ? NSControlStateValueOn : NSControlStateValueOff;
     _notifications.state = [_launcher boolSetting:@"notifications" fallback:YES] ? NSControlStateValueOn : NSControlStateValueOff;
     // attributesOfItemAtPath also finds a link whose target is gone.
@@ -175,6 +179,10 @@ static NSString *FMShortPath(NSString *path) {
 
 - (void)loginChanged:(NSButton *)box {
     _launcher.opensAtLogin = box.state == NSControlStateValueOn;
+}
+
+- (void)windowChanged:(NSButton *)box {
+    [_launcher setBoolSetting:@"launcherWindow" to:box.state == NSControlStateValueOn];
 }
 
 - (void)restartChanged:(NSButton *)box {

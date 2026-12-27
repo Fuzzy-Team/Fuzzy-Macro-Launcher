@@ -17,6 +17,7 @@ namespace FuzzyMacroLauncher
         readonly FlatButton checkButton, environmentButton;
         readonly CheckBox backgroundBox = new CheckBox { AutoSize = true };
         readonly CheckBox trayBox = new CheckBox { AutoSize = true }, loginBox = new CheckBox { AutoSize = true };
+        readonly CheckBox windowBox = new CheckBox { AutoSize = true };
         readonly CheckBox restartBox = new CheckBox { AutoSize = true }, notificationsBox = new CheckBox { AutoSize = true };
         readonly Launcher launcher;
 
@@ -52,6 +53,7 @@ namespace FuzzyMacroLauncher
                 launcher.OpensAtLogin = loginBox.Checked;
                 if (loginBox.Checked && LoginEnabled != null) LoginEnabled();
             };
+            windowBox.Click += (s, e) => launcher.SetBoolSetting("launcherWindow", windowBox.Checked);
             restartBox.Click += (s, e) => launcher.SetBoolSetting("restartOnCrash", restartBox.Checked);
             notificationsBox.Click += (s, e) => launcher.SetBoolSetting("notifications", notificationsBox.Checked);
 
@@ -62,6 +64,7 @@ namespace FuzzyMacroLauncher
                 Row("Show status in the notification area", new Label { Text = "See whether the macro is running, and launch it, without opening this window." }, trayBox),
                 Row("Open at startup", new Label { Text = "Opens the launcher when Windows starts, so schedules still run after a restart." }, loginBox),
                 Row("Stay open in the background", new Label { Text = "Keep Remote and schedules active when you close the window. Reopen from the tray." }, backgroundBox),
+                Row("Open Fuzzy Macro in a launcher window", new Label { Text = "Downloads Chromium on first use. Applies the next time you launch." }, windowBox),
                 Row("Restart the macro if it crashes", new Label { Text = "Starts it again 10 seconds after it stops with an error, up to 3 times an hour." }, restartBox),
                 Row("Notifications", new Label { Text = "Tells you when the macro stops with an error and when updates are out." }, notificationsBox),
                 Row("Launcher folder", new Label { Text = launcher.Root }, rootButton),
@@ -112,6 +115,7 @@ namespace FuzzyMacroLauncher
             trayBox.Checked = TrayOn != null && TrayOn();
             backgroundBox.Checked = launcher.BoolSetting("stayOpen", false);
             loginBox.Checked = launcher.OpensAtLogin;
+            windowBox.Checked = launcher.BoolSetting("launcherWindow", false);
             restartBox.Checked = launcher.BoolSetting("restartOnCrash", true);
             notificationsBox.Checked = launcher.BoolSetting("notifications", true);
             bool exists = Directory.Exists(Launcher.EnvironmentPath);

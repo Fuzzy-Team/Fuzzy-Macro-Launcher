@@ -21,6 +21,8 @@ clang -arch arm64 -mmacosx-version-min=11.0 "${FLAGS[@]}" "${SOURCES[@]}" -o "$O
 lipo -create "$OUT/x86_64" "$OUT/arm64" -output "$APP/Contents/MacOS/$NAME"
 rm "$OUT/x86_64" "$OUT/arm64"
 
+mkdir -p "$APP/Contents/Resources/window"
+cp "$ROOT/window/launch.py" "$ROOT/window/window.js" "$ROOT/assets/icon.png" "$APP/Contents/Resources/window/"
 mkdir -p "$APP/Contents/Resources/remote"
 cp "$ROOT/remote/"*.py "$ROOT/remote/requirements.txt" "$APP/Contents/Resources/remote/"
 

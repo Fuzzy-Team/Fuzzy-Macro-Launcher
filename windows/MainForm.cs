@@ -1187,8 +1187,21 @@ namespace FuzzyMacroLauncher
                 if (unattended) Notify("“" + instance.Name + "” didn't start", problem);
             };
             var src = Path.Combine(instance.MacroPath, "src");
+            var windowRoot = Path.Combine(launcher.Root, "window");
+            var launcherWindow = launcher.BoolSetting("launcherWindow", false);
             try
             {
+                // Self-updates replace only the executable, so carry the window scripts inside it.
+                if (launcherWindow)
+                {
+                    Directory.CreateDirectory(windowRoot);
+                    foreach (var name in new[] { "launch.py", "window.js", "icon.png" })
+                    {
+                        using (var source = typeof(MainForm).Assembly.GetManifestResourceStream(name))
+                        using (var output = File.Create(Path.Combine(windowRoot, name)))
+                            source.CopyTo(output);
+                    }
+                }
                 // An empty log for the macro to add to. The state file is the previous run's.
                 File.WriteAllBytes(instance.LogPath, new byte[0]);
                 File.Delete(instance.StatePath);
@@ -1204,9 +1217,11 @@ namespace FuzzyMacroLauncher
             var environment = "set \"PYTHONUNBUFFERED=1\" && set \"PYTHONIOENCODING=utf-8\" && set \"FUZZY_RUN_STATE_FILE=" + instance.StatePath + "\" && "
                 // Versions that know it start the macro once it's open. Older ones ignore it.
                 + (autostart ? "set \"FUZZY_AUTOSTART=1\" && " : "")
+                + (launcherWindow ? "set \"FUZZY_WINDOW_ROOT=" + windowRoot + "\" && " : "")
                 + (addon != null ? "set \"PYTHONPATH=" + addon + "\" && " : "");
             // -s leaves out packages the user installed for their own Python.
-            var command = "(" + environment + "cd /d \"" + src + "\" && \"" + python + "\" -s -c \"import importlib.util,runpy; importlib.util.find_spec('fuzzy_remote') and __import__('fuzzy_remote').attach(); runpy.run_path('main.py',run_name='__main__')\") >> \"" + instance.LogPath + "\" 2>&1";
+            var bridge = launcherWindow ? "import os; runpy.run_path(os.path.join(os.environ['FUZZY_WINDOW_ROOT'],'launch.py')); " : "";
+            var command = "(" + environment + "cd /d \"" + src + "\" && \"" + python + "\" -s -c \"import importlib.util,runpy; " + bridge + "importlib.util.find_spec('fuzzy_remote') and __import__('fuzzy_remote').attach(); runpy.run_path('main.py',run_name='__main__')\") >> \"" + instance.LogPath + "\" 2>&1";
             var elevated = Launcher.IsElevated;
             var info = new ProcessStartInfo("cmd.exe", "/c \"" + command + "\"")
             {

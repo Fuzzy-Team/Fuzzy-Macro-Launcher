@@ -1287,10 +1287,16 @@ static BOOL FMIsCommitHash(NSString *text) {
     NSTask *task = [NSTask new];
     task.launchPath = python;
     // -s leaves out packages the user installed for their own Python, so only the runtime's load.
-    task.arguments = @[@"-s", @"-c", @"import importlib.util,runpy; importlib.util.find_spec('fuzzy_remote') and __import__('fuzzy_remote').attach(); runpy.run_path('main.py',run_name='__main__')"];
+    BOOL launcherWindow = [_launcher boolSetting:@"launcherWindow" fallback:NO];
+    NSString *bridge = launcherWindow ? @"import os; runpy.run_path(os.environ['FUZZY_WINDOW_SCRIPT']); " : @"";
+    task.arguments = @[@"-s", @"-c", [NSString stringWithFormat:@"import importlib.util,runpy; %@ importlib.util.find_spec('fuzzy_remote') and __import__('fuzzy_remote').attach(); runpy.run_path('main.py',run_name='__main__')", bridge]];
     task.currentDirectoryPath = [instance.macroPath stringByAppendingPathComponent:@"src"];
     NSMutableDictionary *environment = [[NSProcessInfo processInfo].environment mutableCopy];
     environment[@"PYTHONUNBUFFERED"] = @"1";
+    if (launcherWindow) {
+        environment[@"FUZZY_WINDOW_SCRIPT"] = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"window/launch.py"];
+        environment[@"FUZZY_WINDOW_ROOT"] = [_launcher.root stringByAppendingPathComponent:@"window"];
+    }
     if (addon) environment[@"PYTHONPATH"] = addon;
     // The macro writes its run state here as it changes.
     _stateFile = [instance.path stringByAppendingPathComponent:@"run_state"];
