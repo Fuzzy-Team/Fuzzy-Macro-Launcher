@@ -26,11 +26,13 @@ def name_mac_app(folder):
     info = contents / "Info.plist"
     metadata = plistlib.loads(info.read_bytes())
     metadata.update(CFBundleName="Fuzzy Macro", CFBundleDisplayName="Fuzzy Macro",
-                    CFBundleExecutable="Fuzzy Macro", CFBundleIdentifier="com.fuzzyteam.fuzzymacrolauncher.window")
+                    CFBundleExecutable="Fuzzy Macro", CFBundleIdentifier="com.fuzzyteam.fuzzymacrolauncher.window",
+                    CFBundleIconFile="AppIcon")
     (contents / "MacOS/Electron").rename(contents / "MacOS/Fuzzy Macro")
     info.write_bytes(plistlib.dumps(metadata))
     icon = Path(__file__).resolve().parents[1] / "AppIcon.icns"
-    shutil.copyfile(icon, contents / "Resources" / metadata["CFBundleIconFile"])
+    shutil.copyfile(icon, contents / "Resources/AppIcon.icns")
+    os.utime(app)  # The download dates everything 1980, so macOS could keep showing an older icon.
 
 
 def runtime(root):
