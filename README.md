@@ -36,6 +36,10 @@ Close the Macro instance, select it in Launcher and choose **More → Pair Remot
 
 Only use codes from your own dashboard. Pairing replaces the key for this instance in Keychain or Credential Manager. Revoke any previous registration on the dashboard to remove it from your device list.
 
+## Privacy
+
+The launcher has no ads, analytics or tracking. It contacts GitHub to check for updates and to download Fuzzy Macro and the files it needs, and may download Python libraries from PyPI. It sends nothing to our server unless you pair Fuzzy Remote. The [privacy policy](https://www.fuzzymacro.com/privacy) has the details.
+
 ## License
 
 Fuzzy Macro Launcher is free software under the [GNU General Public License v3.0](LICENSE). Copyright (c) 2026 Fuzzy Team. If you share a modified version, you must share its source code under the same license.
