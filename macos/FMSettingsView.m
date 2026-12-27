@@ -111,7 +111,7 @@ static NSString *FMShortPath(NSString *path) {
         [self row:@"Show status in the menu bar" detail:@"See whether the macro is running, and launch it, without opening this window." control:_menuBar label:NULL],
         [self row:@"Open at startup" detail:@"Opens the launcher when you log in, so schedules still run after a restart." control:_login label:NULL],
         [self row:@"Stay open in the background" detail:@"Keep Remote and schedules active when you close the window. Reopen from the menu bar." control:_background label:NULL],
-        [self row:@"Open Fuzzy Macro in a launcher window" detail:(_windowBox.enabled ? @"Downloads Chromium on first use. Applies the next time you launch." : @"Requires macOS 13 or later.") control:_windowBox label:NULL],
+        [self row:@"Open Fuzzy Macro in a launcher window" detail:(_windowBox.enabled ? @"Downloads Chromium on first use. The launcher moves to the menu bar while it's open." : @"Requires macOS 13 or later.") control:_windowBox label:NULL],
         [self row:@"Restart the macro if it crashes" detail:@"Starts it again 10 seconds after it stops with an error, up to 3 times an hour." control:_restart label:NULL],
         [self row:@"Notifications" detail:@"Tells you when the macro stops with an error and when updates are out." control:_notifications label:NULL],
         [self row:@"Setup" detail:@"Permissions, and finding copies of Fuzzy Macro on this Mac." control:_setupButton label:NULL],

@@ -14,6 +14,9 @@
 #include <libproc.h>
 #include <sys/proc.h>
 
+// The launcher window's app. window/launch.py gives it this identifier.
+static NSString *const FMMacroWindowIdentifier = @"com.fuzzyteam.fuzzymacrolauncher.window";
+
 static unsigned long long FMStartTime(pid_t pid) {
     struct proc_bsdinfo info = {0};
     if (pid <= 1 || proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != sizeof info ||
@@ -263,6 +266,9 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
         if (_launcher.opensAtLogin) _launcher.opensAtLogin = YES;
         // Follows the log as the macro writes it, and notices when the macro's window opens.
         [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
+        NSNotificationCenter *apps = [NSWorkspace sharedWorkspace].notificationCenter;
+        [apps addObserver:self selector:@selector(appsChanged:) name:NSWorkspaceDidLaunchApplicationNotification object:nil];
+        [apps addObserver:self selector:@selector(appsChanged:) name:NSWorkspaceDidTerminateApplicationNotification object:nil];
     }
     return self;
 }
@@ -1407,8 +1413,23 @@ static BOOL FMIsCommitHash(NSString *text) {
 
 - (void)runInMenuBar {
     _menuBarOnly = YES;
-    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    [self updateDockIcon];
+}
+
+// While Fuzzy Macro's launcher window is open, its Dock icon stands in for the launcher's.
+- (void)updateDockIcon {
+    BOOL hidden = _menuBarOnly;
+    for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:FMMacroWindowIdentifier]) {
+        if (!app.terminated) hidden = YES;
+    }
+    NSApplicationActivationPolicy policy = hidden ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular;
+    if (NSApp.activationPolicy != policy) [NSApp setActivationPolicy:policy];
     [self updateStatusItem];
+}
+
+- (void)appsChanged:(NSNotification *)notification {
+    NSRunningApplication *app = notification.userInfo[NSWorkspaceApplicationKey];
+    if ([app.bundleIdentifier isEqualToString:FMMacroWindowIdentifier]) [self updateDockIcon];
 }
 
 // Closing the window with Stay open in the background on leaves the launcher in the menu bar.
@@ -1418,11 +1439,8 @@ static BOOL FMIsCommitHash(NSString *text) {
 }
 
 - (void)showWindow:(id)sender {
-    if (_menuBarOnly) {
-        _menuBarOnly = NO;
-        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-        [self updateStatusItem];
-    }
+    _menuBarOnly = NO;
+    [self updateDockIcon];
     [super showWindow:sender];
 }
 
@@ -2127,7 +2145,7 @@ static BOOL FMIsCommitHash(NSString *text) {
 
 // What the macro is doing, in the menu bar: a dot that's green when it's running and honey while it changes.
 - (void)updateStatusItem {
-    if (![self menuBarOn] && !_menuBarOnly) {
+    if (![self menuBarOn] && NSApp.activationPolicy == NSApplicationActivationPolicyRegular) {
         if (_statusItem) [[NSStatusBar systemStatusBar] removeStatusItem:_statusItem];
         _statusItem = nil;
         return;

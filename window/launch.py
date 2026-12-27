@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import platform
 import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,6 +29,8 @@ def name_mac_app(folder):
                     CFBundleExecutable="Fuzzy Macro", CFBundleIdentifier="com.fuzzyteam.fuzzymacrolauncher.window")
     (contents / "MacOS/Electron").rename(contents / "MacOS/Fuzzy Macro")
     info.write_bytes(plistlib.dumps(metadata))
+    icon = Path(__file__).resolve().parents[1] / "AppIcon.icns"
+    shutil.copyfile(icon, contents / "Resources" / metadata["CFBundleIconFile"])
 
 
 def runtime(root):
@@ -100,6 +103,10 @@ def attach():
         profile = root / ("mini" if page.path == "/mini.html" else "main") / str(page.port)
         return [path, str(script), "--user-data-dir=" + str(profile), "--fuzzy-url=" + url]
 
+    if sys.platform == "darwin":
+        # The window has its own Dock icon, so Python doesn't need one.
+        import AppKit
+        AppKit.NSApplication.sharedApplication().setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory)
     os.environ.pop("ELECTRON_RUN_AS_NODE", None)
     browser.find = lambda: executable
     browser.command = command

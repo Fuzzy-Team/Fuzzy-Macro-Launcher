@@ -17,6 +17,9 @@ namespace FuzzyMacroLauncher
         [DllImport("user32.dll")]
         static extern bool AllowSetForegroundWindow(int process);
 
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        static extern int SetCurrentProcessExplicitAppUserModelID(string id);
+
         [STAThread]
         static void Main(string[] args)
         {
@@ -57,6 +60,9 @@ namespace FuzzyMacroLauncher
                     return;
                 }
             }
+            // Groups Fuzzy Macro's launcher window under the launcher's taskbar button. window.js sets the same ID.
+            if (new Launcher().BoolSetting("launcherWindow", false))
+                SetCurrentProcessExplicitAppUserModelID("FuzzyTeam.FuzzyMacroLauncher");
             try
             {
                 Application.Run(new MainForm(link));

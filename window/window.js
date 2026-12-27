@@ -7,11 +7,12 @@ if (!/^http:\/\/(localhost|127\.0\.0\.1):\d{1,5}\/(mini\.html|\?nav=top)?$/.test
   app.exit(1)
 } else {
   app.setName('Fuzzy Macro')
+  // Shares the launcher's taskbar button. Program.cs sets the same ID.
+  if (process.platform === 'win32') app.setAppUserModelId('FuzzyTeam.FuzzyMacroLauncher')
   app.on('window-all-closed', () => app.quit())
   app.whenReady().then(async () => {
     const mini = url.endsWith('/mini.html')
-    if (process.platform === 'darwin') app.dock.setIcon(icon)
-    else Menu.setApplicationMenu(null)
+    if (process.platform !== 'darwin') Menu.setApplicationMenu(null)
     const win = new BrowserWindow({
       title: 'Fuzzy Macro',
       icon,
