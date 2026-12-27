@@ -35,3 +35,9 @@ The app includes the Fuzzy Remote bridge on macOS and Windows. Launch prepares i
 Close the Macro instance, select it in Launcher and choose **More → Pair Remote…**. Click **Open Dashboard**, sign in with Discord and choose **Pair device**. Paste the five-minute code into Launcher, check the device name and click **Pair**. Launch the instance to connect.
 
 Only use codes from your own dashboard. Pairing replaces the key for this instance in Keychain or Credential Manager. Revoke any previous registration on the dashboard to remove it from your device list.
+
+## License
+
+Fuzzy Macro Launcher is free software under the [GNU General Public License v3.0](LICENSE). Copyright (c) 2026 Fuzzy Team. If you share a modified version, you must share its source code under the same license.
+
+The Poppins fonts in `assets/fonts` keep their own license, the [SIL Open Font License](assets/fonts/OFL.txt).
