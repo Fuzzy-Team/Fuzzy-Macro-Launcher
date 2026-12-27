@@ -55,6 +55,7 @@ async function open(address) {
   for (let attempt = 0; !win.isDestroyed() && view.request === request; attempt++) {
     try {
       await win.loadURL(address)
+      win.loaded = true
       win.show()
       return
     } catch (error) {
@@ -62,7 +63,8 @@ async function open(address) {
       // Replacing a load that's still going can cancel the new one too (-3).
       if (attempt >= 40 || (error.code !== 'ERR_CONNECTION_REFUSED' && error.errno !== -3)) {
         console.error(error)
-        win.destroy()
+        // A window that already showed its page stays open.
+        if (!win.loaded) win.destroy()
         return
       }
       await new Promise(resolve => setTimeout(resolve, 250))
