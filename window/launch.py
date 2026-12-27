@@ -4,11 +4,13 @@ import os
 from pathlib import Path
 import platform
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import urllib.request
+import webbrowser
 import zipfile
 
 VERSION = "45.8.2"
@@ -92,18 +94,36 @@ def attach():
     from urllib.parse import urlsplit
 
     original = browser.command
+    open_link = webbrowser.open
+    main = None
     script = Path(__file__).with_name("window.js")
     if not script.is_file():
         raise OSError("Missing launcher window script")
     root = Path(os.environ["FUZZY_WINDOW_ROOT"])
     executable = runtime(root)
 
+    def window(profile, url):
+        return [executable, str(script), "--user-data-dir=" + str(profile), "--fuzzy-url=" + url]
+
     def command(path, url):
+        nonlocal main
         if path != executable:
             return original(path, url)
         page = urlsplit(url)
-        profile = root / ("mini" if page.path == "/mini.html" else "main") / str(page.port)
-        return [path, str(script), "--user-data-dir=" + str(profile), "--fuzzy-url=" + url]
+        if page.path == "/mini.html":
+            return window(root / "mini" / str(page.port), url)
+        main = root / "main" / str(page.port)
+        return window(main, url)
+
+    def open_report(url, new=0, autoraise=True):
+        # The main window's profile hands the report to the app that's already open.
+        if main and re.fullmatch(r"http://127\.0\.0\.1:\d+/report(#\w+)?", url):
+            try:
+                subprocess.Popen(window(main, url), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True
+            except OSError:
+                pass
+        return open_link(url, new, autoraise)
 
     if sys.platform == "darwin":
         # The window has its own Dock icon, so Python doesn't need one.
@@ -112,6 +132,7 @@ def attach():
     os.environ.pop("ELECTRON_RUN_AS_NODE", None)
     browser.find = lambda: executable
     browser.command = command
+    webbrowser.open = open_report
 
 
 try:
