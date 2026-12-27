@@ -1449,6 +1449,73 @@ NSArray<NSString *> *FMRunLines(NSDictionary *run, BOOL runningNow) {
     return commits;
 }
 
+// A .fuzzignore line, which follows .gitignore's rules, as a regex over a path inside the macro.
+static NSRegularExpression *FMIgnorePattern(NSString *glob) {
+    BOOL anchored = [glob containsString:@"/"];
+    if ([glob hasPrefix:@"/"]) glob = [glob substringFromIndex:1];
+    NSMutableString *regex = [NSMutableString stringWithString:anchored ? @"^" : @"(?:^|/)"];
+    for (NSUInteger i = 0; i < glob.length; i++) {
+        unichar c = [glob characterAtIndex:i];
+        NSString *rest = [glob substringFromIndex:i];
+        NSRange end = c == '[' && rest.length > 2 ? [rest rangeOfString:@"]" options:0 range:NSMakeRange(2, rest.length - 2)]
+                                                  : NSMakeRange(NSNotFound, 0);
+        if ([rest hasPrefix:@"**/"]) {
+            [regex appendString:@"(?:.*/)?"];
+            i += 2;
+        } else if ([rest hasPrefix:@"**"]) {
+            [regex appendString:@".*"];
+            i += 1;
+        } else if (c == '*') {
+            [regex appendString:@"[^/]*"];
+        } else if (c == '?') {
+            [regex appendString:@"[^/]"];
+        } else if (end.location != NSNotFound) {
+            NSString *set = [rest substringWithRange:NSMakeRange(1, end.location - 1)];
+            if ([set hasPrefix:@"!"]) set = [@"^" stringByAppendingString:[set substringFromIndex:1]];
+            [regex appendFormat:@"[%@]", set];
+            i += end.location;
+        } else {
+            if (c == '\\' && i + 1 < glob.length) c = [glob characterAtIndex:++i];
+            [regex appendString:[NSRegularExpression escapedPatternForString:[NSString stringWithCharacters:&c length:1]]];
+        }
+    }
+    [regex appendString:@"$"];
+    return [NSRegularExpression regularExpressionWithPattern:regex options:0 error:nil];
+}
+
+// The files a release ships: all but those its .fuzzignore lists. GitHub's source archives hold every
+// tracked file, so the launcher leaves them out the way the macro's release build does.
+static NSArray<NSString *> *FMReleaseFiles(NSString *source) {
+    NSArray<NSString *> *files = FMListFiles(source);
+    NSString *text = [NSString stringWithContentsOfFile:[source stringByAppendingPathComponent:@".fuzzignore"]
+                                               encoding:NSUTF8StringEncoding error:nil];
+    NSMutableArray *rules = [NSMutableArray array];
+    for (NSString *raw in [text componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        NSString *line = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (!line.length || [line hasPrefix:@"#"]) continue;
+        BOOL keep = [line hasPrefix:@"!"];
+        if (keep) line = [line substringFromIndex:1];
+        BOOL folderOnly = [line hasSuffix:@"/"];
+        if (folderOnly) line = [line substringToIndex:line.length - 1];
+        NSRegularExpression *pattern = FMIgnorePattern(line);
+        if (pattern) [rules addObject:@[pattern, @(keep), @(folderOnly)]];
+    }
+    return [files filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *file, NSDictionary *bindings) {
+        // Each folder on the way, then the file. As in git, nothing inside a left-out folder comes back.
+        NSArray *parts = [file componentsSeparatedByString:@"/"];
+        for (NSUInteger depth = 1; depth <= parts.count; depth++) {
+            NSString *path = [[parts subarrayWithRange:NSMakeRange(0, depth)] componentsJoinedByString:@"/"];
+            BOOL ignored = NO;
+            for (NSArray *rule in rules) {
+                if ([rule[2] boolValue] && depth == parts.count) continue;
+                if ([rule[0] firstMatchInString:path options:0 range:NSMakeRange(0, path.length)]) ignored = ![rule[1] boolValue];
+            }
+            if (ignored) return NO;
+        }
+        return YES;
+    }]];
+}
+
 // Puts a release's files into the instance. Files the previous install shipped and this one
 // doesn't are removed; the user's profiles and patterns are kept.
 - (BOOL)installRelease:(NSString *)tag into:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error {
@@ -1499,7 +1566,7 @@ NSArray<NSString *> *FMRunLines(NSDictionary *run, BOOL runningNow) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *macro = instance.macroPath;
     NSString *shippedPath = [instance.path stringByAppendingPathComponent:@"shipped.txt"];
-    NSArray *files = FMListFiles(source);
+    NSArray *files = FMReleaseFiles(source);
     NSString *shipped = [NSString stringWithContentsOfFile:shippedPath encoding:NSUTF8StringEncoding error:nil];
 
     NSMutableSet *removed = [NSMutableSet setWithArray:[shipped componentsSeparatedByString:@"\n"] ?: @[]];
