@@ -10,3 +10,7 @@ A feature, fix, or behavior change in one launcher must land in the other in the
 - If something can't work on one platform, say so in the PR and leave that platform's behavior unchanged. Don't add a stub.
 - You can't build `windows/` on a Mac. Check it through the Windows build workflow, and say in the PR when it hasn't been run.
 - Shared data (`runtimes.json`, `VERSION`) is read by both. Change it with both in mind.
+
+## Pull requests
+
+- When a PR makes the docs at fuzzymacro.com/docs out of date, also open a PR updating them in [Fuzzy-Macro-Docs](https://github.com/Fuzzy-Team/Fuzzy-Macro-Docs).
