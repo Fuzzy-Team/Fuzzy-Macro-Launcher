@@ -1464,7 +1464,9 @@ namespace FuzzyMacroLauncher
 
         void WatchRemote()
         {
-            if (remoteMonitor != null && !remoteMonitor.HasExited || !File.Exists(Engine.PythonPath)) return;
+            if (remoteMonitor != null && !remoteMonitor.HasExited) return;
+            // Remote installs into the same environment, so it waits until the macro's libraries are in.
+            if (busy || !File.Exists(Engine.PythonPath) || !File.Exists(Engine.InstalledPath)) return;
             try
             {
                 remoteMonitor = Process.Start(new ProcessStartInfo(Engine.PythonPath, new[]

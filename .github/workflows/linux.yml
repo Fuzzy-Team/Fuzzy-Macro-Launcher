@@ -73,8 +73,10 @@ jobs:
           case ${{ matrix.package }} in
             rpm) dnf install -yq sway grim jq xdotool ImageMagick xorg-x11-server-Xvfb xorg-x11-server-Xwayland xorg-x11-xauth dbus-daemon procps-ng util-linux ;;
             pkg.tar.zst) pacman -Syu --noconfirm --noprogressbar sway grim jq xdotool imagemagick xorg-server-xvfb xorg-xauth xorg-xwayland dbus procps-ng ttf-dejavu ;;
-            *) sudo apt-get update -q && sudo apt-get install -yq sway grim jq xdotool imagemagick xvfb xwayland dbus-x11 flatpak ;;
+            *) sudo apt-get update -q && sudo apt-get install -yq sway grim jq xdotool imagemagick xvfb xwayland dbus-x11 flatpak ostree ;;
           esac
+          # A container doesn't allow the realtime priority that sway's file asks for. A copy doesn't ask.
+          if [ -n "${{ matrix.container }}" ]; then cp "$(command -v sway)" /usr/local/bin/sway; fi
       - name: Install the package
         run: |
           file=$(ls "$PWD"/dist/*-Linux-x64.${{ matrix.package }})
@@ -89,8 +91,15 @@ jobs:
             flatpak)
               flatpak remote-add --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
               flatpak install --user --noninteractive -y "$file"
-              # The launcher updates itself this way.
-              flatpak install --user --noninteractive --or-update -y "$file"
+              # The launcher updates itself this way. The same build again would be refused, so this makes another.
+              repo=$RUNNER_TEMP/repo ref=app/com.fuzzymacro.Launcher/x86_64/stable
+              ostree init --repo="$repo" --mode=archive-z2
+              flatpak build-import-bundle "$repo" "$file"
+              flatpak build-commit-from --force --subject=update --src-ref="$ref" "$repo" "$ref"
+              flatpak build-bundle "$repo" "$RUNNER_TEMP/update.flatpak" com.fuzzymacro.Launcher stable
+              before=$(flatpak info --user --show-commit com.fuzzymacro.Launcher)
+              flatpak install --user --noninteractive --or-update -y "$RUNNER_TEMP/update.flatpak"
+              test "$before" != "$(flatpak info --user --show-commit com.fuzzymacro.Launcher)"
               command="flatpak run com.fuzzymacro.Launcher"
               ;;
             deb) sudo apt-get install -yq "$file" ;;
@@ -120,7 +129,9 @@ jobs:
       - run: |
           sudo apt-get update -q
           sudo apt-get install -yq jq imagemagick xvfb dbus-x11 ./dist/*-Linux-x64.deb
-          mkdir -p ~/Downloads screens
+          mkdir -p ~/Downloads screens ~/.config/google-chrome
+          # Without this, Chrome shows its terms before the macro's window.
+          touch ~/.config/google-chrome/"First Run"
           curl -fsSL "https://github.com/Fuzzy-Team/Fuzzy-Macro/archive/refs/heads/$(jq -r .macroBranch linux/channel.json).tar.gz" | tar -xz -C ~/Downloads
           xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- .github/scripts/run-macro.sh screens
       - uses: actions/upload-artifact@v4

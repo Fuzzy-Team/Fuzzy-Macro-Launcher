@@ -144,7 +144,12 @@ def folders(root):
 
 
 def computer_socket(root, instances, active=None):
-    raw = vault().get_password(SERVICE, account(root))
+    from keyring.errors import InitError
+    try:
+        raw = vault().get_password(SERVICE, account(root))
+    except InitError:
+        # A Linux desktop without a keyring can't have been paired.
+        return None, {}
     if not raw or not instances:
         return None, {}
     record = json.loads(raw)

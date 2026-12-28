@@ -1861,7 +1861,7 @@ namespace FuzzyMacroLauncher
 
         // Which install_dependencies.sh scripts have set the environment up, as their SHA-256s, one a line. It's in the
         // environment, so a replaced one starts over.
-        static string InstalledPath
+        public static string InstalledPath
         {
             get { return Path.Combine(EnvironmentPath, "fuzzy-launcher-installed"); }
         }

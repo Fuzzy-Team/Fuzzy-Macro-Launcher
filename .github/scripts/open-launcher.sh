@@ -4,6 +4,14 @@
 # Needs xvfb, xdotool, ImageMagick, sway, grim and Xwayland.
 set -uo pipefail
 
+# The launcher's processes, however it was started.
+launchers() {
+  local each
+  for each in /proc/[0-9]*; do
+    [[ $(readlink "$each/exe") == */fuzzy-macro-launcher ]] && echo "${each#/proc/}"
+  done
+}
+
 if [ "${1:-}" = --inside ]; then
   # On the screen now.
   session=$2 shots=$3
@@ -22,9 +30,9 @@ if [ "${1:-}" = --inside ]; then
   sleep 5
   if [ "$session" = x11 ]; then import -window root "$shots/$session.png"; else grim "$shots/$session.png"; fi
   # A launcher that crashed after opening doesn't count.
-  pgrep -f 'fuzzy-macro-launcher/fuzzy-macro-launcher|app/fuzzy-macro-launcher' > /dev/null || found=
+  [ -n "$(launchers)" ] || found=
   echo "$found" > "$shots/$session.txt"
-  pkill -f 'fuzzy-macro-launcher/fuzzy-macro-launcher|app/fuzzy-macro-launcher'
+  kill $(launchers)
   sleep 2
   [ "$session" = x11 ] || swaymsg exit
   exit 0
@@ -55,7 +63,7 @@ for session in x11 xwayland wayland; do
   echo "$session: window ${found:-not found}"
   if [ "$found" != "$want" ]; then
     status=1
-    tail -40 "$shots/$session.log"
+    tail -40 "$shots/$session"*.log
   fi
 done
 exit $status
