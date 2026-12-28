@@ -1,0 +1,36 @@
+# The .deb, .rpm and Arch packages. linux/package.sh fills in the variables.
+name: fuzzy-macro-launcher
+arch: ${ARCH}
+version: ${VERSION}
+maintainer: Fuzzy Team <noreply@fuzzymacro.com>
+description: Install and run Fuzzy Macro
+vendor: Fuzzy Team
+homepage: https://www.fuzzymacro.com
+license: GPL-3.0-only
+section: games
+contents:
+  - src: ${APP}/
+    dst: /usr/lib/fuzzy-macro-launcher
+    type: tree
+    expand: true
+  - src: ${STAGE}/package
+    dst: /usr/lib/fuzzy-macro-launcher/package
+    expand: true
+  - src: /usr/lib/fuzzy-macro-launcher/fuzzy-macro-launcher
+    dst: /usr/bin/fuzzy-macro-launcher
+    type: symlink
+  - src: linux/packaging/fuzzy-macro-launcher.desktop
+    dst: /usr/share/applications/fuzzy-macro-launcher.desktop
+  - src: assets/icon.png
+    dst: /usr/share/icons/hicolor/256x256/apps/fuzzy-macro-launcher.png
+  - src: LICENSE
+    dst: /usr/share/licenses/fuzzy-macro-launcher/LICENSE
+overrides:
+  deb:
+    depends: [libc6, libx11-6, libice6, libsm6, libxext6, libxi6, libxrandr2, libxcursor1, libfontconfig1, libssl3t64 | libssl3, ca-certificates, xdg-utils, curl]
+    recommends: [libnotify-bin, xwayland]
+  rpm:
+    # Library names, since Fedora and openSUSE name the packages differently.
+    depends: ["libX11.so.6()(64bit)", "libICE.so.6()(64bit)", "libSM.so.6()(64bit)", "libXext.so.6()(64bit)", "libXi.so.6()(64bit)", "libXrandr.so.2()(64bit)", "libXcursor.so.1()(64bit)", "libfontconfig.so.1()(64bit)", "libssl.so.3()(64bit)", ca-certificates, xdg-utils, curl]
+  archlinux:
+    depends: [libx11, libice, libsm, libxext, libxi, libxrandr, libxcursor, fontconfig, openssl, ca-certificates, xdg-utils, curl]

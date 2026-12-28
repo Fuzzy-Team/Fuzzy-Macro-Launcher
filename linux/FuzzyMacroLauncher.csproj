@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Built self-contained, so users install no .NET. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>fuzzy-macro-launcher</AssemblyName>
+    <RootNamespace>FuzzyMacroLauncher</RootNamespace>
+    <Product>Fuzzy Macro Launcher</Product>
+    <Company>Fuzzy Team</Company>
+    <Version>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)VERSION').Trim())</Version>
+    <!-- Without this, .NET won't start on a system that has no ICU library. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <DebugType>none</DebugType>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Only Linux runs this, so calls Windows lacks are fine. HttpWebRequest is marked old, but it keeps the network code the same as the Windows launcher's. -->
+    <NoWarn>SYSLIB0014;CA1416</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Wayland" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\remote\*.py;..\remote\requirements.txt" Link="remote\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <EmbeddedResource Include="..\window\launch.py;..\window\window.js;..\assets\icon.png;channel.json" LogicalName="%(Filename)%(Extension)" />
+    <AvaloniaResource Include="..\assets\fonts\*.ttf" Link="fonts\%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

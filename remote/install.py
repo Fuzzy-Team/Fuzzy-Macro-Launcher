@@ -13,8 +13,10 @@ def install():
     try:
         for name in ("cryptography.hazmat.primitives.asymmetric.ec",
                      "websocket", "certifi",
-                     "keyring.backends.macOS" if sys.platform == "darwin"
-                     else "keyring.backends.Windows"):
+                     *(["keyring.backends.macOS"] if sys.platform == "darwin"
+                       # keyring's Linux backend imports without the library it needs.
+                       else ["keyring.backends.SecretService", "secretstorage"] if sys.platform == "linux"
+                       else ["keyring.backends.Windows"])):
             importlib.import_module(name)
     except ImportError:
         subprocess.check_call([

@@ -17,6 +17,8 @@ VERSION = "45.8.2"
 DIGESTS = {
     "darwin-arm64": "4b70082b29acbb746d1a0d4f20290ca7f988f2c07a29a2082b2b3b88bac79b1e",
     "darwin-x64": "5f24b6b10fdc4c40ca1ff4927cc4f7f29a3743f63230a4970d10c282f5b8ab2f",
+    "linux-arm64": "95495383472fad0dd0ad369db46ec53b59ec74b47ce44efc3f67011b8b31eecc",
+    "linux-x64": "fac4e412c83c71d4fe78c098aba46486db84e76e7511bce28dfe914ee2c737a3",
     "win32-x64": "995589212d0daceb6e37e828dcc565765c343aba9bf2b7acbc4f912c8b1be3b3",
 }
 
@@ -41,9 +43,15 @@ def runtime(root):
     mac = sys.platform == "darwin"
     if mac and int(platform.mac_ver()[0].split(".")[0]) < 13:
         raise OSError("The launcher window needs macOS 13 or later")
-    target = sys.platform + ("-arm64" if mac and platform.machine() == "arm64" else "-x64")
+    linux = sys.platform == "linux"
+    if linux:
+        # Ubuntu blocks the sandbox of a Chromium that isn't installed by the system.
+        limit = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+        if limit.is_file() and limit.read_text().strip() == "1":
+            raise OSError("This system only allows its own browsers")
+    target = sys.platform + ("-arm64" if platform.machine() in ("arm64", "aarch64") and (mac or linux) else "-x64")
     folder = root / ("electron-" + VERSION + "-" + target)
-    binary = Path("Fuzzy Macro.app/Contents/MacOS/Fuzzy Macro" if mac else "electron.exe")
+    binary = Path("Fuzzy Macro.app/Contents/MacOS/Fuzzy Macro" if mac else "electron" if linux else "electron.exe")
     if (folder / binary).is_file():
         return str(folder / binary)
 
@@ -79,6 +87,9 @@ def runtime(root):
         else:
             with zipfile.ZipFile(archive) as package:
                 package.extractall(staging)
+            if linux:  # Unpacking leaves out which files can run.
+                for name in ("electron", "chrome_crashpad_handler"):
+                    (staging / name).chmod(0o755)
         if not (staging / binary).is_file():
             raise OSError("The window download is incomplete")
         try:

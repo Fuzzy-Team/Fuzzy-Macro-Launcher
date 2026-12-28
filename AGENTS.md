@@ -9,6 +9,7 @@ A feature, fix, or behavior change in one launcher must land in the other in the
 - Match the user-visible behavior. Use each platform's own controls and conventions.
 - If something can't work on one platform, say so in the PR and leave that platform's behavior unchanged. Don't add a stub.
 - You can't build `windows/` on a Mac. Check it through the Windows build workflow, and say in the PR when it hasn't been run.
+- On the Linux branch, `linux/` (C#, Avalonia) is a third launcher. Port changes from `main` to it when you merge `main` in. Its engine and flows follow `windows/` closely, so compare against those files.
 - Shared data (`runtimes.json`, `VERSION`) is read by both. Change it with both in mind.
 
 ## Pull requests

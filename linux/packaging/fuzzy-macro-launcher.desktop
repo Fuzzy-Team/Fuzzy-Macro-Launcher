@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Fuzzy Macro Launcher
+Comment=Install and run Fuzzy Macro
+Exec=fuzzy-macro-launcher %u
+Icon=fuzzy-macro-launcher
+Terminal=false
+Categories=Game;Utility;
+StartupWMClass=fuzzy-macro-launcher
+MimeType=x-scheme-handler/fuzzylauncher;

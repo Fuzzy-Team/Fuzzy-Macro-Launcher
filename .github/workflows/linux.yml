@@ -1,0 +1,145 @@
+# Builds the Linux launcher and tries each package on every push to its branch. Pushing a linux-v* tag also publishes it as a release, which
+# isn't marked as the latest because the macOS and Windows launchers update from that one.
+name: Linux
+
+on:
+  push:
+    branches: ["feat/linux-launcher"]
+    tags: ["linux-v*"]
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag matches linux/VERSION
+        if: startsWith(github.ref, 'refs/tags/')
+        run: test "$GITHUB_REF_NAME" = "linux-v$(cat linux/VERSION)"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: linux/build.sh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check bundled Remote setup
+        run: |
+          python -m venv "$RUNNER_TEMP/remote-env"
+          python="$RUNNER_TEMP/remote-env/bin/python"
+          installer="build/linux-x64/fuzzy-macro-launcher/app/remote/install.py"
+          "$python" -s "$installer"
+          "$python" -s -c "import fuzzy_remote; assert fuzzy_remote.USER_AGENT.startswith('Fuzzy-Remote-Launcher/')"
+          "$python" -s -c "import fuzzy_remote as r, pathlib, tempfile, types, unittest; root = pathlib.Path(tempfile.mkdtemp()); r.pair = lambda *a, **k: {}; r.pair_computer('', '', '', root, types.SimpleNamespace(set_password=lambda *a: None)); assert len((root / 'remote-computer-id').read_text()) == 32; path = str(root / 'remote-pairing'); held = open(path, 'a+'); r.lock_pairing(held); unittest.TestCase().assertRaises(r.PairingError, r.lock_pairing, open(path, 'a+'))"
+          PIP_NO_INDEX=1 "$python" -s "$installer"
+      - name: Make the packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq flatpak squashfs-tools
+          curl -fsSL https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_x86_64.tar.gz -o "$RUNNER_TEMP/nfpm.tar.gz"
+          echo "494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15  $RUNNER_TEMP/nfpm.tar.gz" | sha256sum --check
+          sudo tar -xzf "$RUNNER_TEMP/nfpm.tar.gz" -C /usr/local/bin nfpm
+          linux/package.sh
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+
+  # Installs each package and opens it on X11, on Wayland through XWayland, and on Wayland alone.
+  open:
+    needs: linux
+    runs-on: ubuntu-latest
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package: tar.gz
+          - package: AppImage
+          - package: flatpak
+          - package: deb
+          - package: rpm
+            container: fedora:latest
+          - package: pkg.tar.zst
+            container: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: dist
+      - name: Install the screens to test on
+        run: |
+          case ${{ matrix.package }} in
+            rpm) dnf install -yq sway grim jq xdotool ImageMagick xorg-x11-server-Xvfb xorg-x11-server-Xwayland xorg-x11-xauth dbus-daemon procps-ng util-linux ;;
+            pkg.tar.zst) pacman -Syu --noconfirm --noprogressbar sway grim jq xdotool imagemagick xorg-server-xvfb xorg-xauth xorg-xwayland dbus procps-ng ttf-dejavu ;;
+            *) sudo apt-get update -q && sudo apt-get install -yq sway grim jq xdotool imagemagick xvfb xwayland dbus-x11 flatpak ;;
+          esac
+      - name: Install the package
+        run: |
+          file=$(ls "$PWD"/dist/*-Linux-x64.${{ matrix.package }})
+          command=fuzzy-macro-launcher
+          case ${{ matrix.package }} in
+            tar.gz)
+              tar -xzf "$file" -C "$RUNNER_TEMP"
+              "$RUNNER_TEMP/fuzzy-macro-launcher/install.sh"
+              command=$HOME/.local/bin/fuzzy-macro-launcher
+              ;;
+            AppImage) chmod +x "$file" && command=$file ;;
+            flatpak)
+              flatpak remote-add --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+              flatpak install --user --noninteractive -y "$file"
+              # The launcher updates itself this way.
+              flatpak install --user --noninteractive --or-update -y "$file"
+              command="flatpak run com.fuzzymacro.Launcher"
+              ;;
+            deb) sudo apt-get install -yq "$file" ;;
+            rpm) dnf install -yq "$file" ;;
+            pkg.tar.zst) pacman -U --noconfirm "$file" ;;
+          esac
+          echo "LAUNCHER=$command" >> "$GITHUB_ENV"
+      - run: .github/scripts/open-launcher.sh screens $LAUNCHER
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens-${{ matrix.package }}
+          path: screens
+
+  # Launches and closes the real macro from its Linux branch. Its own bugs can fail this, so a release doesn't wait for it.
+  macro:
+    needs: linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: dist
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq jq imagemagick xvfb dbus-x11 ./dist/*-Linux-x64.deb
+          mkdir -p ~/Downloads screens
+          curl -fsSL "https://github.com/Fuzzy-Team/Fuzzy-Macro/archive/refs/heads/$(jq -r .macroBranch linux/channel.json).tar.gz" | tar -xz -C ~/Downloads
+          xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- .github/scripts/run-macro.sh screens
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens-macro
+          path: screens
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/linux-v')
+    needs: [linux, open]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: dist
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --latest=false --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
