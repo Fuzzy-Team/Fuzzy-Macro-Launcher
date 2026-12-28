@@ -16,7 +16,7 @@ Get the latest installer from the [releases page](https://github.com/Fuzzy-Team/
 
 **Windows:** download `Fuzzy-Macro-Launcher-<version>-Windows-Setup.exe` and run it. It installs for your user account and needs no admin rights. If SmartScreen warns you, click More info, then Run anyway.
 
-**Linux:** get the newest `linux-v` release from the [releases page](https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases). It isn't part of the latest release, which only has the Mac and Windows apps. Pick `x64` for Intel and AMD or `arm64` for ARM, then the file for your system:
+**Linux:** get the newest `linux-v` prerelease from the [releases page](https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases). It isn't part of the latest release, which only has the Mac and Windows apps. Pick `x64` for Intel and AMD or `arm64` for ARM, then the file for your system:
 
 | File | For | Install it with |
 | --- | --- | --- |
@@ -46,7 +46,7 @@ Pushing a `v*` tag builds the Mac and Windows apps and publishes them as a relea
 
 ## The Linux branch
 
-The Linux launcher lives on this repo's `feat/linux-launcher` branch, apart from `main`. Its version is in `linux/VERSION`. Pushing a `linux-v*` tag builds it and publishes a release that isn't marked as the latest, since the other launchers update from that one.
+The Linux launcher lives on this repo's `feat/linux-launcher` branch, apart from `main`. Its version is in `linux/VERSION`. Pushing a `linux-v*` tag builds it and publishes a prerelease, which is never the latest release, since the other launchers update from that one.
 
 It installs and updates the macro from the newest commit on the macro's own Linux branch, not from releases. `linux/channel.json` names that branch. The launcher reads the copy on `feat/linux-launcher`, so the macro's branch can be renamed without a launcher release. If this branch is renamed, change `ChannelUrl` in `linux/Launcher.cs`, and keep the old branch until everyone has updated.
 

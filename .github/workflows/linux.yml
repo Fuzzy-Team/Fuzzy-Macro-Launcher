@@ -1,5 +1,5 @@
-# Builds the Linux launcher and tries each package on every push to its branch. Pushing a linux-v* tag also publishes it as a release, which
-# isn't marked as the latest because the macOS and Windows launchers update from that one.
+# Builds the Linux launcher and tries each package on every push to its branch. Pushing a linux-v* tag also publishes it as a
+# prerelease, which is never the latest release. The macOS and Windows launchers update from that one.
 name: Linux
 
 on:
@@ -151,6 +151,7 @@ jobs:
         with:
           name: linux
           path: dist
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --latest=false --generate-notes
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --prerelease --latest=false --notes "$NOTES" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTES: "**This is for Linux only.** On Mac or Windows, get [the latest release](https://github.com/${{ github.repository }}/releases/latest) instead."
