@@ -1,7 +1,11 @@
 #import <Foundation/Foundation.h>
+#import "FMKeepAlive.h"
 
 // fraction is 0-1, or below 0 while the amount of work is unknown.
 typedef void (^FMProgress)(double fraction, NSString *message);
+
+// A problem to show the user as is.
+NSError *FMError(NSString *message);
 
 @interface FMInstance : NSObject
 @property (copy) NSString *folder;
@@ -27,10 +31,10 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 // Writes the name, folder and update channel to instance.json.
 - (void)save;
 // Each time the macro runs, oldest first, from history.json in the instance's folder. A run has start and end
-// as seconds since 1970, the version, why it started (you, schedule, restart, link) and how it ended (closed,
+// as seconds since 1970, the version, why it started (you, schedule, restart, link, keepRunning) and how it ended (closed,
 // schedule, error, exited). A run without an end is running now, or the launcher closed while it ran.
 - (NSArray<NSDictionary *> *)runs;
-- (void)beginRun:(NSString *)reason;
+- (void)beginRun:(NSString *)reason agentBirth:(unsigned long long)birth;
 - (void)endRun:(NSString *)result;
 @end
 
@@ -86,6 +90,7 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 // An instance for a folder the user picked, or the one it already has. nil with error when it isn't Fuzzy Macro.
 - (FMInstance *)addInstallationAt:(NSString *)path error:(NSError **)error;
 - (BOOL)renameInstance:(FMInstance *)instance to:(NSString *)name error:(NSError **)error;
+// Moves the instance to the Trash, after turning off Keep Running for it, so no job is left pointing at it.
 - (BOOL)trashInstance:(FMInstance *)instance error:(NSError **)error;
 - (NSMutableDictionary *)settings;
 - (void)saveSettings:(NSDictionary *)settings;
@@ -107,6 +112,9 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 
 // Whether the launcher opens when the user logs in.
 @property BOOL opensAtLogin;
+
+// The launch agents that keep instances running at login and after a crash, one per instance.
+@property (readonly) FMKeepAlive *keepAlive;
 
 // A copy of the instance's macro, profiles and settings as a new instance. This copies files, so call it off
 // the main thread.

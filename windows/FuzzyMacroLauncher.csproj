@@ -25,6 +25,7 @@
     <EmbeddedResource Include="..\assets\fonts\*.ttf" LogicalName="%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup>
+    <Reference Include="Microsoft.CSharp" />
     <Reference Include="Microsoft.VisualBasic" />
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.IO.Compression.FileSystem" />

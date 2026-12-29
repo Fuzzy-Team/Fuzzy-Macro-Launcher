@@ -190,6 +190,8 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     // The macro: started, then its window opened, then closing. Only one runs at a time.
     NSTask *_task;
     pid_t _recoveredPID;
+    BOOL _agentOwned, _checkingJobs;
+    NSDate *_lastJobCheck;
     unsigned long long _birth;
     BOOL _checkedRun;
     NSTask *_remoteMonitor;
@@ -571,6 +573,7 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
         if (instance && birth && FMStartTime(pid) == birth) {
             _task = [NSTask new]; // Identity token only. The child belongs to the previous Launcher.
             _recoveredPID = pid;
+            [self trackUsageFor:instance];
             _birth = birth;
             _runningFolder = instance.folder;
             _stateFile = [instance.path stringByAppendingPathComponent:@"run_state"];
@@ -578,6 +581,7 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
             _macroState = -1;
         }
     }
+    [self checkRunningJobs];
     [_table reloadData];
     NSUInteger row = [_instances indexOfObjectPassingTest:^BOOL(FMInstance *i, NSUInteger idx, BOOL *stop) {
         return [i.folder isEqualToString:folder];
@@ -585,6 +589,50 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     if (row == NSNotFound && _instances.count) row = 0;
     if (row != NSNotFound) [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:row] byExtendingSelection:NO];
     [self refresh];
+}
+
+// Use the same process identity and exit checks as a macro recovered after reopening the launcher.
+- (void)checkRunningJobs {
+    if (_task || _busy || _checkingJobs) return;
+    FMKeepAlive *keep = _launcher.keepAlive;
+    BOOL enabled = NO;
+    for (FMInstance *instance in _instances) {
+        if ([keep isOnForFolder:instance.folder]) { enabled = YES; break; }
+    }
+    _lastJobCheck = [NSDate date];
+    if (!enabled) return;
+    _checkingJobs = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSDictionary *jobs = [keep runningJobs];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_checkingJobs = NO;
+            if (self->_task || self->_busy) return;
+            for (FMInstance *instance in self->_instances) {
+                pid_t pid = [jobs[[FMKeepAlive labelForFolder:instance.folder]] intValue];
+                if (pid <= 1 || ![keep isOnForFolder:instance.folder]) continue;
+                unsigned long long birth = FMStartTime(pid);
+                if (!birth) continue;
+                self->_task = [NSTask new];
+                self->_agentOwned = YES;
+                [instance beginRun:@"keepRunning" agentBirth:birth];
+                [self trackUsageFor:instance];
+                self->_recoveredPID = pid;
+                self->_birth = birth;
+                self->_runningFolder = instance.folder;
+                self->_stateFile = [instance.path stringByAppendingPathComponent:@"run_state"];
+                self->_opened = YES;
+                self->_macroState = -1;
+                [self->_table reloadData];
+                [self refresh];
+                break;
+            }
+        });
+    });
+}
+
+// A job can restart during a repair, even if it has no PID when the menu opens.
+- (BOOL)canChangeInstance:(FMInstance *)instance {
+    return instance && ![self selectedRuns] && ![_launcher.keepAlive isOnForFolder:instance.folder];
 }
 
 // Whether the selected instance is the one running.
@@ -648,7 +696,7 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     _play.running = running;
     // Launching another instance while one runs asks to close it, so only a closing macro blocks it.
     _play.enabled = !_busy && (empty || (ready && !_closing));
-    _changeButton.enabled = ready && !_busy && !running;
+    _changeButton.enabled = ready && !_busy && [self canChangeInstance:instance];
     _moreButton.enabled = ready && !_busy;
     _launcherButton.hidden = !_launcherUpdate;
     if (_launcherUpdate) _launcherButton.title = [@"Update Launcher to " stringByAppendingString:_launcherUpdate.version];
@@ -659,7 +707,7 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     FMRelease *update = ready ? [self updateFor:instance] : nil;
     _updateButton.hidden = !update;
     if (update) _updateButton.title = [@"Update to " stringByAppendingString:update.tag];
-    _updateButton.enabled = ready && !_busy && !running;
+    _updateButton.enabled = _changeButton.enabled;
     _addButton.enabled = supported && !_busy && _setup.hidden;
     _profilesButton.enabled = _settingsButton.enabled = supported && _setup.hidden;
     _profilesButton.selected = !_profilesPage.hidden;
@@ -1326,14 +1374,13 @@ static BOOL FMIsCommitHash(NSString *text) {
     _birth = FMStartTime(task.processIdentifier);
     [NSUserDefaults.standardUserDefaults setObject:@{@"pid":@(task.processIdentifier), @"birth":@(_birth), @"folder":instance.folder} forKey:@"macroProcess"];
     _runningFolder = instance.folder;
-    [instance beginRun:_startReason];
+    [instance beginRun:_startReason agentBirth:0];
     _startReason = nil;
     _opened = NO;
     _notice = nil;
     _macroState = -1;
     _usage = nil;
-    if (![_usageFolder isEqualToString:instance.folder]) [_usageRows removeAllObjects];
-    _usageFolder = instance.folder;
+    [self trackUsageFor:instance];
     [self reloadSelecting:instance.folder];
 }
 
@@ -1343,6 +1390,16 @@ static BOOL FMIsCommitHash(NSString *text) {
     _closing = YES;
     _restartToken++;
     [self reloadSelecting:[self selected].folder];
+    if (_agentOwned) {
+        NSError *error = nil;
+        if (![_launcher.keepAlive unloadFolder:_runningFolder error:&error]) {
+            _closing = NO;
+            _afterClose = nil;
+            [self refresh];
+            [self alert:@"Couldn’t close Fuzzy Macro" info:error.localizedDescription];
+        }
+        return;
+    }
     if (_recoveredPID) {
         if (FMStartTime(_recoveredPID) == _birth) kill(_recoveredPID, SIGTERM);
         return;
@@ -1372,6 +1429,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"macroProcess"];
     BOOL recovered = _recoveredPID != 0;
     _recoveredPID = 0;
+    _agentOwned = NO;
     BOOL clean = recovered || task.terminationStatus == 0 || task.terminationReason == NSTaskTerminationReasonUncaughtSignal;
     _notice = clean ? nil : @"Stopped with an error. The log shows what happened.";
     [instance endRun:!clean ? @"error" : closing ? (stopReason ?: @"closed") : @"exited"];
@@ -1455,7 +1513,7 @@ static BOOL FMIsCommitHash(NSString *text) {
 }
 
 - (void)changeVersion:(id)sender {
-    [self pickVersionOnCommit:NO];
+    if ([self canChangeInstance:[self selected]]) [self pickVersionOnCommit:NO];
 }
 
 - (void)updateFromCommit:(id)sender {
@@ -1486,7 +1544,14 @@ static BOOL FMIsCommitHash(NSString *text) {
                              "Repair Environment replaces fuzzy-macro-env in your home folder, the Python environment every copy of "
                              "Fuzzy Macro uses. The old one goes to the Trash.";
     [alert addButtonWithTitle:@"Repair Install"];
-    [alert addButtonWithTitle:@"Repair Environment"];
+    NSButton *environment = [alert addButtonWithTitle:@"Repair Environment"];
+    for (FMInstance *other in _instances) {
+        if ([_launcher.keepAlive isOnForFolder:other.folder]) {
+            environment.enabled = NO;
+            alert.informativeText = [alert.informativeText stringByAppendingString:@"\n\nTurn off Keep Running for all instances before repairing the shared environment."];
+            break;
+        }
+    }
     [alert addButtonWithTitle:@"Cancel"];
     NSModalResponse response = [alert runModal];
     if (response == NSAlertFirstButtonReturn) {
@@ -1755,6 +1820,34 @@ static BOOL FMIsCommitHash(NSString *text) {
     NSError *error = nil;
     if (![_launcher trashInstance:instance error:&error]) [self alert:@"Couldn't delete the instance" info:error.localizedDescription];
     [self reloadSelecting:nil];
+}
+
+// A launch agent starts the macro at login and again within a minute after it crashes, until this is turned off.
+- (void)keepRunning:(id)sender {
+    FMInstance *instance = [self selected];
+    BOOL on = [_launcher.keepAlive isOnForFolder:instance.folder];
+    NSAlert *alert = FMAlert();
+    if (on) {
+        alert.messageText = [NSString stringWithFormat:@"Stop Keeping “%@” Running?", instance.name];
+        alert.informativeText = @"Fuzzy Macro no longer starts when you log in or after it crashes. The copy the launch agent started closes now. "
+                                  "Its log stays in ~/Library/Logs/FuzzyMacro.";
+        [alert addButtonWithTitle:@"Stop Keeping It Running"];
+    } else {
+        alert.messageText = [NSString stringWithFormat:@"Keep “%@” Running?", instance.name];
+        alert.informativeText = @"Fuzzy Macro starts now, when you log in, and again within a minute after it crashes. A normal close, such as "
+                                  "Discord's /close, is not undone; the macro then starts again at your next login.\n\n"
+                                  "The copy that starts now closes any Fuzzy Macro that is already running, including one the launcher started. "
+                                  "macOS may ask again for Accessibility and Screen Recording permission the first time it starts this way.\n\n"
+                                  "Its output is saved to ~/Library/Logs/FuzzyMacro/. Turn this off again to stop it.";
+        [alert addButtonWithTitle:@"Keep It Running"];
+    }
+    [alert addButtonWithTitle:@"Cancel"];
+    if ([alert runModal] != NSAlertFirstButtonReturn) return;
+    [self work:^BOOL(FMProgress progress, NSError **error) {
+        progress(-1, on ? @"Turning Keep Running off" : @"Turning Keep Running on");
+        return on ? [self->_launcher.keepAlive turnOffForFolder:instance.folder error:error]
+                  : [self->_launcher.keepAlive turnOnForFolder:instance.folder macroPath:instance.macroPath error:error];
+    } done:nil];
 }
 
 #pragma mark - Copies, profiles and checks
@@ -2081,11 +2174,12 @@ static BOOL FMIsCommitHash(NSString *text) {
     BOOL ready = _launcher.platform && [self selected] && _setup.hidden && !_busy;
     if (action == @selector(restoreBackup:)) return _launcher.platform && _setup.hidden && !_busy;
     if (action == @selector(openFolder:) || action == @selector(healthCheck:) || action == @selector(runHistory:) || action == @selector(schedule:) ||
-        action == @selector(copyStartLink:) || action == @selector(backUp:)) return ready;
+        action == @selector(copyStartLink:) || action == @selector(backUp:) || action == @selector(keepRunning:)) return ready;
     // The rest change the instance, so they wait for its macro to close.
     if (action == @selector(pairRemote:)) return _instances.count > 0;
-    if (action == @selector(duplicate:) || action == @selector(changeVersion:) || action == @selector(updateFromCommit:) ||
-        action == @selector(goBack:) || action == @selector(repair:) || action == @selector(rename:) || action == @selector(delete:)) return ready && ![self selectedRuns];
+    if (action == @selector(delete:) || action == @selector(rename:) || action == @selector(duplicate:)) return ready && ![self selectedRuns];
+    if (action == @selector(changeVersion:) || action == @selector(updateFromCommit:) ||
+        action == @selector(goBack:) || action == @selector(repair:)) return ready && [self canChangeInstance:[self selected]];
     return YES;
 }
 
@@ -2110,6 +2204,9 @@ static BOOL FMIsCommitHash(NSString *text) {
     add(@"Health Check…", @selector(healthCheck:));
     add(@"Run History…", @selector(runHistory:));
     add(@"Schedule…", @selector(schedule:));
+    NSMenuItem *keepRunning = [menu addItemWithTitle:@"Keep Running" action:@selector(keepRunning:) keyEquivalent:@""];
+    keepRunning.target = self;
+    keepRunning.state = [_launcher.keepAlive isOnForFolder:instance.folder] ? NSControlStateValueOn : NSControlStateValueOff;
 
     add(@"Copy Start Link", @selector(copyStartLink:));
     [menu addItem:[NSMenuItem separatorItem]];
@@ -2219,6 +2316,12 @@ static BOOL FMIsCommitHash(NSString *text) {
     [_launcher saveSettings:settings];
 }
 
+- (void)trackUsageFor:(FMInstance *)instance {
+    if (![_usageFolder isEqualToString:instance.folder]) [_usageRows removeAllObjects];
+    _usageFolder = instance.folder;
+    _usageCheckedAt = nil;
+}
+
 // Measures the running macro every 2 seconds, keeping the last hour.
 - (void)measureUsage {
     if (!_task || !_opened || _closing || _measuring || (_usageCheckedAt && -[_usageCheckedAt timeIntervalSinceNow] < 2)) return;
@@ -2293,7 +2396,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     [self reloadSelecting:instance.folder];
     _startReason = reason;
     // An instance installed from a commit stays on it, since that was chosen on purpose.
-    if (update && !instance.commit) [self updateThenLaunch:instance autostart:autostart];
+    if (update && !instance.commit && ![_launcher.keepAlive isOnForFolder:instance.folder]) [self updateThenLaunch:instance autostart:autostart];
     else [self launch:instance autostart:autostart unattended:YES];
     return nil;
 }
@@ -2518,6 +2621,7 @@ static BOOL FMIsCommitHash(NSString *text) {
 
 - (void)tick:(NSTimer *)timer {
     if (_recoveredPID && FMStartTime(_recoveredPID) != _birth) [self macroEnded:_task];
+    if (!_lastJobCheck || -[_lastJobCheck timeIntervalSinceNow] >= 2) [self checkRunningJobs];
     [self pollLog];
     [self probeWindow];
     [self readMacroState];

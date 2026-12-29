@@ -44,6 +44,8 @@ namespace FuzzyMacroLauncher
         // Right-click an instance, or the more button, for the rest of what it can do.
         readonly ContextMenuStrip instanceMenu = Theme.Menu();
         readonly ToolStripMenuItem deleteItem = new ToolStripMenuItem();
+        // Whether the instance's macro starts at sign-in, so it is checked from Windows each time the menu opens.
+        readonly ToolStripMenuItem keepRunningItem = new ToolStripMenuItem();
         readonly ToolTip tips = new ToolTip();
         // Offered when a newer launcher is out. Once its update is in, closing doesn't ask.
         readonly FlatButton launcherButton;
@@ -215,6 +217,10 @@ namespace FuzzyMacroLauncher
             AddMenuItem("Health Check…", HealthCheck, false);
             AddMenuItem("Run History…", RunHistory, false);
             AddMenuItem("Schedule…", ScheduleInstance, false);
+            instanceMenu.ShowCheckMargin = true;
+            keepRunningItem.Text = "Keep Running";
+            keepRunningItem.Click += (s, e) => KeepRunning();
+            instanceMenu.Items.Add(keepRunningItem);
 
             AddMenuItem("Copy Start Link", CopyStartLink, false);
             instanceMenu.Items.Add(new ToolStripSeparator());
@@ -237,11 +243,15 @@ namespace FuzzyMacroLauncher
                 if (!ready) { e.Cancel = true; return; }
                 // An instance for a copy the user already had only forgets it; the files stay.
                 deleteItem.Text = Selected.ExternalPath != null ? "Remove…" : "Delete…";
+                bool? scheduled = launcher.KeepsRunning(Selected);
+                keepRunningItem.Checked = scheduled == true;
+                keepRunningItem.Text = scheduled.HasValue ? "Keep Running" : "Keep Running (unavailable)";
                 var previous = launcher.PreviousVersionOf(Selected);
                 goBackItem.Visible = previous != null;
                 if (previous != null) goBackItem.Text = "Go Back to " + previous + "…";
                 foreach (ToolStripItem item in instanceMenu.Items)
                     if (item is ToolStripMenuItem) item.Enabled = !(item.Tag is bool) || !SelectedRuns;
+                keepRunningItem.Enabled = scheduled.HasValue;
             };
             // A click on an instance shows it, even the one already selected.
             list.MouseDown += (s, e) =>
@@ -2114,6 +2124,27 @@ namespace FuzzyMacroLauncher
             try { launcher.Recycle(instance); }
             catch (Exception e) { MessageBox.Show(this, e.Message, "Couldn't delete the instance", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
             Reload(null);
+        }
+
+        // A scheduled task starts the macro when this user signs in, until this is turned off again.
+        void KeepRunning()
+        {
+            var instance = Selected;
+            bool on = keepRunningItem.Checked;
+            if (on)
+            {
+                if (Dialogs.Choose(this, "Stop Keeping “" + instance.Name + "” Running?",
+                    "Fuzzy Macro no longer starts when you sign in. The copy the scheduled task started closes now.", "Stop Keeping It Running", "Cancel") != 0) return;
+            }
+            else if (Dialogs.Choose(this, "Keep “" + instance.Name + "” Running?",
+                "Fuzzy Macro starts when you sign in. Windows can't yet tell a crash from a normal close, so a macro that stops with an error "
+                + "isn't started again.\n\nThe copy it starts closes any Fuzzy Macro that is already running at that moment.\n\n"
+                + "Turn this off again to stop it.", "Keep It Running", "Cancel") != 0) return;
+            try { launcher.SetKeepsRunning(instance, !on); }
+            catch (LauncherException e)
+            {
+                MessageBox.Show(this, e.Message, on ? "Couldn't turn Keep Running off" : "Couldn't turn Keep Running on", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }
 
         #endregion

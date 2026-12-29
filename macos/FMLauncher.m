@@ -13,7 +13,7 @@ static NSString *const LauncherLatestPage = @"https://github.com/Fuzzy-Team/Fuzz
 static NSString *const LauncherDownloadURL = @"https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/download";
 static NSString *const LauncherReleaseAPI = @"https://api.github.com/repos/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/tags/";
 
-static NSError *FMError(NSString *message) {
+NSError *FMError(NSString *message) {
     return [NSError errorWithDomain:@"FuzzyMacroLauncher" code:1 userInfo:@{NSLocalizedDescriptionKey: message}];
 }
 
@@ -367,10 +367,14 @@ static void FMMoveCommitNote(NSString *folder, NSString *macro, NSString *marker
     return [list isKindOfClass:[NSArray class]] ? list : @[];
 }
 
-- (void)beginRun:(NSString *)reason {
+- (void)beginRun:(NSString *)reason agentBirth:(unsigned long long)birth {
     NSMutableArray *runs = [[self runs] mutableCopy];
-    [runs addObject:@{@"start": @((long long)[[NSDate date] timeIntervalSince1970]), @"version": self.version ?: @"",
-                      @"reason": reason ?: @"you"}];
+    NSDictionary *last = runs.lastObject;
+    if (birth && !last[@"end"] && [last[@"agentBirth"] isEqual:@(birth)]) return;
+    NSNumber *start = birth ? @(birth / 1000000ULL) : @((long long)[NSDate date].timeIntervalSince1970);
+    NSMutableDictionary *run = [@{@"start": start, @"version": self.version ?: @"", @"reason": reason ?: @"you"} mutableCopy];
+    if (birth) run[@"agentBirth"] = @(birth);
+    [runs addObject:run];
     if (runs.count > 50) [runs removeObjectsInRange:NSMakeRange(0, runs.count - 50)];
     FMWriteJSON(runs, [self historyPath]);
 }
@@ -397,7 +401,9 @@ static void FMMoveCommitNote(NSString *folder, NSString *macro, NSString *marker
 
 #pragma mark - Launcher
 
-@implementation FMLauncher
+@implementation FMLauncher {
+    FMKeepAlive *_keepAlive;
+}
 
 - (instancetype)init {
     if ((self = [super init])) {
@@ -643,7 +649,14 @@ static void FMSearch(NSString *root, int depth, NSMutableArray *found, NSMutable
 }
 
 - (BOOL)trashInstance:(FMInstance *)instance error:(NSError **)error {
+    // An instance for a copy the user already had keeps its folder, so its job would go on starting it.
+    if ([self.keepAlive isOnForFolder:instance.folder] && ![self.keepAlive turnOffForFolder:instance.folder error:error]) return NO;
     return [[NSFileManager defaultManager] trashItemAtURL:[NSURL fileURLWithPath:instance.path] resultingItemURL:nil error:error];
+}
+
+- (FMKeepAlive *)keepAlive {
+    if (!_keepAlive) _keepAlive = [[FMKeepAlive alloc] initWithHome:NSHomeDirectory() launchctl:@"/bin/launchctl"];
+    return _keepAlive;
 }
 
 - (NSMutableDictionary *)settings {
@@ -1260,7 +1273,7 @@ NSArray<NSString *> *FMRunLines(NSDictionary *run, BOOL runningNow) {
     else if (runningNow) [head addObject:FMDuration(-start.timeIntervalSinceNow)];
     if ([run[@"version"] length]) [head addObject:run[@"version"]];
     NSDictionary *started = @{@"schedule": @"Started by the schedule", @"restart": @"Started again after an error",
-                              @"link": @"Started from a link"};
+                              @"link": @"Started from a link", @"keepRunning": @"Started by Keep Running"};
     NSDictionary *ended = @{@"closed": @"Closed", @"schedule": @"Closed on schedule", @"error": @"Stopped with an error",
                             @"exited": @"Ended on its own"};
     NSString *how = ended[result] ?: runningNow ? @"Running now" : @"The launcher closed while it ran";
