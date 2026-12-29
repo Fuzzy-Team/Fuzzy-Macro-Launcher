@@ -1158,10 +1158,12 @@ static NSArray<NSString *> *FMProfileNames(NSString *root) {
         add(permission.name, permission.granted || !permission.required, permission.granted ? @"Allowed" : @"Not allowed. Open Setup to allow it.");
     }
 
-    BOOL blocked = FMChromeBlocked();
-    add(@"Google Chrome access", !blocked, blocked ? @"macOS blocks the launcher from Chrome's files. In System Settings, Privacy & Security, "
-                                                    "Files & Folders, turn on Google Chrome under Fuzzy Macro Launcher."
-                                                  : @"Allowed");
+    if (FMChromeInstalled()) {
+        BOOL blocked = FMChromeBlocked();
+        add(@"Google Chrome access", !blocked, blocked ? @"macOS blocks the launcher from Chrome's files. In System Settings, Privacy & Security, "
+                                                        "Files & Folders, turn on Google Chrome under Fuzzy Macro Launcher."
+                                                      : @"Allowed");
+    }
 
     NSString *home = NSHomeDirectory();
     BOOL roblox = [fm fileExistsAtPath:@"/Applications/Roblox.app"] || [fm fileExistsAtPath:[home stringByAppendingPathComponent:@"Applications/Roblox.app"]];

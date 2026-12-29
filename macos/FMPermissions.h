@@ -27,4 +27,7 @@ NSArray<FMPermission *> *FMPermissions(void);
 // macOS 27 can stop Chrome from reading its own files when it's started through this app, unless the app
 // has Google Chrome turned on under Files & Folders. Chrome then quits without a window and macOS shows
 // no prompt. Reading the folder fails with "not permitted" while the switch is off.
+// Only checked on a Mac that has Google Chrome; with another browser there is nothing to allow.
 BOOL FMChromeBlocked(void);
+// Whether this Mac has Google Chrome.
+BOOL FMChromeInstalled(void);

@@ -5,7 +5,16 @@
 #import <dlfcn.h>
 #import <unistd.h>
 
+// Whether this Mac has Google Chrome. The check below matters there, because Fuzzy Macro opens its window in
+// Chrome when it is installed. A leftover Chrome folder on a Mac that runs another browser says nothing.
+BOOL FMChromeInstalled(void) {
+    NSURL *app = [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:@"com.google.Chrome"];
+    // LaunchServices can keep pointing at a copy that was deleted.
+    return app != nil && [[NSFileManager defaultManager] fileExistsAtPath:app.path];
+}
+
 BOOL FMChromeBlocked(void) {
+    if (!FMChromeInstalled()) return NO;
     NSString *folder = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Google/Chrome"];
     NSFileManager *files = [NSFileManager defaultManager];
     if (![files fileExistsAtPath:folder]) return NO;
@@ -119,7 +128,7 @@ NSArray<FMPermission *> *FMPermissions(void) {
             }]];
     }
 
-    if ([[NSFileManager defaultManager] fileExistsAtPath:[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Google/Chrome"]]) {
+    if (FMChromeInstalled() && [[NSFileManager defaultManager] fileExistsAtPath:[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Google/Chrome"]]) {
         [list addObject:[[FMPermission alloc] initWithName:os.majorVersion >= 27 ? @"Files & Folders" : @"Files and Folders"
                                                     detail:@"Lets Fuzzy Macro's window open in Google Chrome."
                                                      steps:@"In System Settings, find Fuzzy Macro Launcher and turn on Google Chrome under it." reminder:nil required:NO
