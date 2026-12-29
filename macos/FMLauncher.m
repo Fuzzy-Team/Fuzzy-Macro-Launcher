@@ -56,6 +56,17 @@ static NSMutableURLRequest *FMRequest(NSURL *url) {
     return request;
 }
 
+// What a refused request says. GitHub answers 403 or 429 once an internet connection has used up its requests.
+static NSError *FMStatusError(NSURLResponse *response, NSString *format) {
+    NSHTTPURLResponse *http = (NSHTTPURLResponse *)response;
+    NSInteger status = http.statusCode;
+    NSDictionary *headers = http.allHeaderFields;
+    if (status == 429 || (status == 403 && ([headers[@"X-RateLimit-Remaining"] isEqual:@"0"] || headers[@"Retry-After"]))) {
+        return FMError(@"GitHub is limiting requests from your internet connection. Wait up to an hour, then try again. A VPN or shared network can cause this.");
+    }
+    return FMError([NSString stringWithFormat:format, (long)status]);
+}
+
 static NSData *FMGet(NSString *url, NSError **error) {
     __block NSData *result = nil;
     __block NSError *failure = nil;
@@ -64,7 +75,7 @@ static NSData *FMGet(NSString *url, NSError **error) {
                                      completionHandler:^(NSData *data, NSURLResponse *response, NSError *e) {
         NSInteger status = [(NSHTTPURLResponse *)response statusCode];
         if (e) failure = e;
-        else if (status != 200) failure = FMError([NSString stringWithFormat:@"The server answered with error %ld.", (long)status]);
+        else if (status != 200) failure = FMStatusError(response, @"The server answered with error %ld.");
         else result = data;
         dispatch_semaphore_signal(done);
     }] resume];
@@ -83,7 +94,7 @@ static NSURL *FMFinalURL(NSString *url, NSError **error) {
     [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *e) {
         NSInteger status = [(NSHTTPURLResponse *)response statusCode];
         if (e) failure = e;
-        else if (status != 200) failure = FMError([NSString stringWithFormat:@"The server answered with error %ld.", (long)status]);
+        else if (status != 200) failure = FMStatusError(response, @"The server answered with error %ld.");
         else result = response.URL;
         dispatch_semaphore_signal(done);
     }] resume];
@@ -112,7 +123,7 @@ static NSData *FMGetCached(NSString *url, NSString *cachePath, NSError **error) 
         else if (status == 200) {
             result = data;
             fresh = ((NSHTTPURLResponse *)response).allHeaderFields[@"ETag"];
-        } else failure = FMError([NSString stringWithFormat:@"The server answered with error %ld.", (long)status]);
+        } else failure = FMStatusError(response, @"The server answered with error %ld.");
         dispatch_semaphore_signal(done);
     }] resume];
     dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
@@ -142,7 +153,7 @@ static NSData *FMGetCached(NSString *url, NSString *cachePath, NSError **error) 
 - (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)task didFinishDownloadingToURL:(NSURL *)location {
     NSInteger status = [(NSHTTPURLResponse *)task.response statusCode];
     if (status != 200) {
-        self.error = FMError([NSString stringWithFormat:@"The download failed with error %ld.", (long)status]);
+        self.error = FMStatusError(task.response, @"The download failed with error %ld.");
         return;
     }
     NSError *error = nil;

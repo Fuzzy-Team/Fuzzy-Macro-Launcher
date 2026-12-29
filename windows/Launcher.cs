@@ -770,6 +770,15 @@ namespace FuzzyMacroLauncher
 
         #region Network and files
 
+        // What a refused request says. GitHub answers 403 or 429 once an internet connection has used up its requests.
+        static LauncherException StatusError(HttpWebResponse response)
+        {
+            var status = (int)response.StatusCode;
+            if (status == 429 || (status == 403 && (response.Headers["X-RateLimit-Remaining"] == "0" || response.Headers["Retry-After"] != null)))
+                return new LauncherException("GitHub is limiting requests from your internet connection. Wait up to an hour, then try again. A VPN or shared network can cause this.");
+            return new LauncherException("The server answered with error " + status + ".");
+        }
+
         static HttpWebResponse Open(string url)
         {
             var request = (HttpWebRequest)WebRequest.Create(url);
@@ -783,7 +792,7 @@ namespace FuzzyMacroLauncher
             catch (WebException e)
             {
                 var response = e.Response as HttpWebResponse;
-                if (response != null) throw new LauncherException("The server answered with error " + (int)response.StatusCode + ".");
+                if (response != null) throw StatusError(response);
                 throw new LauncherException("Couldn't reach GitHub. Check your internet connection.");
             }
         }
@@ -842,7 +851,7 @@ namespace FuzzyMacroLauncher
                 // with an earlier answer on hand.
                 if (cached != null) return cached;
                 var response = e.Response as HttpWebResponse;
-                if (response != null) throw new LauncherException("The server answered with error " + (int)response.StatusCode + ".");
+                if (response != null) throw StatusError(response);
                 throw new LauncherException("Couldn't reach GitHub. Check your internet connection.");
             }
         }
