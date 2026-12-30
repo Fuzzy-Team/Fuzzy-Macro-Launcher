@@ -29,6 +29,11 @@ if [ "${1:-}" = --inside ]; then
   done
   sleep 5
   if [ "$session" = x11 ]; then import -window root "$shots/$session.png"; else grim "$shots/$session.png"; fi
+  if [ -z "$found" ]; then
+    # Whether the launcher never showed its window, or the screen lost it.
+    echo "Windows: $(xdotool search --name '^Fuzzy Macro Launcher$' 2>&1 | xargs), visible: $(xdotool search --onlyvisible --name '^Fuzzy Macro Launcher$' 2>&1 | xargs)" >> "$shots/$session.log"
+    [ "$session" = x11 ] || swaymsg -t get_tree >> "$shots/$session.log"
+  fi
   # A launcher that crashed after opening doesn't count.
   [ -n "$(launchers)" ] || found=
   echo "$found" > "$shots/$session.txt"
@@ -63,7 +68,7 @@ for session in x11 xwayland wayland; do
   echo "$session: window ${found:-not found}"
   if [ "$found" != "$want" ]; then
     status=1
-    tail -40 "$shots/$session"*.log
+    for log in "$shots/$session"*.log; do tail -n 40 "$log"; done
   fi
 done
 exit $status

@@ -63,7 +63,9 @@ switch() {
   xdotool mousemove 1037 326 click 1
   sleep 2
   import -window root "$shots/keep-running-$1.png"
-  xdotool search --onlyvisible --name "$2" windowfocus --sync key Return || fail "Keep Running didn't ask"
+  xdotool search --onlyvisible --name "$2" windowfocus --sync || fail "Keep Running didn't ask"
+  # The question closes as the key goes down, so xdotool can't find it to let the key up.
+  xdotool key Return || true
 }
 unit() { systemctl --user show --property="$1" --value "$service"; }
 is_waiting() { test "$(unit SubState)" = auto-restart; }
