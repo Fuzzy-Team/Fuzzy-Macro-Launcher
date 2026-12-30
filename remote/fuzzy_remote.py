@@ -365,7 +365,7 @@ def tasks(gui, manager, msg, instance, primary, seen):
         if not interrupts_ready(gui):
             return {"error": "denied"}
         # Macro handles one interruption at a time, and a second would replace the first.
-        if gui.remoteSkipTask.value or not gui.remotePlanterCommands.empty():
+        if gui.remoteSkipTask.value:
             return {"error": "busy"}
         from modules.controls import sleep
     if action in ("harvest", "clear"):
