@@ -866,6 +866,11 @@ namespace FuzzyMacroLauncher
             }
         }
 
+        static bool OnPath(string program)
+        {
+            return (Environment.GetEnvironmentVariable("PATH") ?? "").Split(':').Any(folder => folder.Length > 0 && File.Exists(Path.Combine(folder, program)));
+        }
+
         static void DeleteFolder(string path)
         {
             if (Directory.Exists(path)) Directory.Delete(path, true);
@@ -1446,8 +1451,18 @@ namespace FuzzyMacroLauncher
                 });
             }
 
-            bool sober = Output("flatpak", "info", "org.vinegarhq.Sober") != null;
-            checks.Add(new Check { Name = "Sober", Ok = sober, Detail = sober ? "Installed" : "Sober, which runs Roblox on Linux, isn't installed. Get it from sober.vinegarhq.org." });
+            // Either app runs Roblox. Sober only comes as a Flatpak, and has no ARM version.
+            var roblox = new List<string>();
+            if (Output("flatpak", "info", "org.vinegarhq.Sober") != null) roblox.Add("Sober");
+            if (OnPath("cordial") || Output("flatpak", "info", "io.github.luohoa97.Cordial") != null) roblox.Add("Cordial");
+            checks.Add(new Check
+            {
+                Name = "Roblox",
+                Ok = roblox.Count > 0,
+                Detail = roblox.Count > 0 ? "Runs through " + string.Join(" or ", roblox)
+                    : RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "Cordial, which runs Roblox on ARM, isn't installed. Get it from github.com/luohoa97/cordial."
+                    : "Sober, which runs Roblox on Linux, isn't installed. Get it from sober.vinegarhq.org.",
+            });
             checks.Add(new Check
             {
                 Name = "Keyboard and mouse control",
@@ -1996,10 +2011,9 @@ namespace FuzzyMacroLauncher
         {
             // $0 is the script, so its path needs no quoting.
             const string command = "bash \"$0\"; echo; read -r -p 'Press Enter to close this window. '";
-            var folders = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(':');
             foreach (var terminal in Terminals)
             {
-                if (!folders.Any(folder => folder.Length > 0 && File.Exists(Path.Combine(folder, terminal[0])))) continue;
+                if (!OnPath(terminal[0])) continue;
                 var arguments = terminal.Skip(1).Concat(new[] { "bash", "-c", command, Path.Combine(instance.MacroPath, InstallerName) });
                 try
                 {

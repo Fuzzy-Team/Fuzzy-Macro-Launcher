@@ -1,5 +1,5 @@
 #!/bin/sh
-# The macro presses keys, watches other programs and opens Sober, which the sandbox doesn't allow. So the launcher runs
+# The macro presses keys, watches other programs and opens Roblox, which the sandbox doesn't allow. So the launcher runs
 # on the system itself, from this Flatpak's files. This waits for it, which keeps an update from removing them meanwhile.
 files=$(sed -n 's/^app-path=//p' /.flatpak-info)
 exec flatpak-spawn --host --directory=/ sh -c '
