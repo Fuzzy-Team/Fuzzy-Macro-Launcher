@@ -694,11 +694,13 @@ namespace FuzzyMacroLauncher
             return RunSchtasks("/Delete /TN \"" + StartupTaskName + "\" /F");
         }
 
-        static bool HasRunValue()
+        static string RunCommand { get { return "\"" + ExePath + "\" --login"; } }
+
+        static object SavedRunCommand()
         {
             using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
             {
-                return key != null && key.GetValue(StartupTaskName) != null;
+                return key == null ? null : key.GetValue(StartupTaskName);
             }
         }
 
@@ -708,7 +710,7 @@ namespace FuzzyMacroLauncher
             {
                 using (var key = Registry.CurrentUser.CreateSubKey(RunKey))
                 {
-                    if (on) key.SetValue(StartupTaskName, "\"" + ExePath + "\" --login");
+                    if (on) key.SetValue(StartupTaskName, RunCommand);
                     else key.DeleteValue(StartupTaskName, false);
                 }
             }
@@ -724,7 +726,7 @@ namespace FuzzyMacroLauncher
         {
             get
             {
-                return HasRunValue() || HasStartupTask();
+                return SavedRunCommand() != null || HasStartupTask();
             }
             set
             {
@@ -732,7 +734,7 @@ namespace FuzzyMacroLauncher
                 {
                     SetRunValue(true);
                     // The task goes only once its replacement is saved, and with both the launcher would start twice.
-                    if (HasRunValue() && HasStartupTask() && !DeleteStartupTask()) SetRunValue(false);
+                    if (RunCommand.Equals(SavedRunCommand()) && HasStartupTask() && !DeleteStartupTask()) SetRunValue(false);
                 }
                 else
                 {
