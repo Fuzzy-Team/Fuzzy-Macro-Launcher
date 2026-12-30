@@ -47,7 +47,14 @@ namespace FuzzyMacroLauncher
             // Click, not CheckedChanged, so showing the saved state doesn't save it again.
             trayBox.Click += (s, e) => { if (ToggleTray != null) ToggleTray(); };
             backgroundBox.Click += (s, e) => launcher.SetBoolSetting("stayOpen", backgroundBox.Checked);
-            loginBox.Click += (s, e) => launcher.OpensAtLogin = loginBox.Checked;
+            loginBox.Click += (s, e) =>
+            {
+                bool on = loginBox.Checked;
+                launcher.OpensAtLogin = on;
+                loginBox.Checked = launcher.OpensAtLogin;
+                if (loginBox.Checked != on)
+                    MessageBox.Show(this, "Windows didn't save the change. Try again, and choose Yes if Windows asks for permission.", "Couldn't change Open at startup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            };
             windowBox.Click += (s, e) => launcher.SetBoolSetting("launcherWindow", windowBox.Checked);
             restartBox.Click += (s, e) => launcher.SetBoolSetting("restartOnCrash", restartBox.Checked);
             notificationsBox.Click += (s, e) => launcher.SetBoolSetting("notifications", notificationsBox.Checked);
