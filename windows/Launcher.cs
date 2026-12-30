@@ -603,6 +603,25 @@ namespace FuzzyMacroLauncher
             return data.TryGetValue("controls", out controls) && (object.Equals(controls, true) || object.Equals(controls, 1));
         }
 
+        // What the Remote bridge was last told about updates.
+        string sharedUpdates;
+
+        // Writes which instances have a newer version, by folder, and the last update from the Remote dashboard for the
+        // Remote bridge. A write that fails is tried again on the next call.
+        public void ShareUpdates(Dictionary<string, string> updates, Dictionary<string, string> last)
+        {
+            if (!File.Exists(Path.Combine(InstancesPath, "remote-computer-id"))) return;
+            var text = Json.Serialize(new Dictionary<string, object> { { "updates", updates }, { "last", last } });
+            if (text == sharedUpdates) return;
+            try
+            {
+                File.WriteAllText(Path.Combine(InstancesPath, "remote-updates.json"), text);
+                sharedUpdates = text;
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
         static bool RunSchtasks(string arguments)
         {
             string complaint;

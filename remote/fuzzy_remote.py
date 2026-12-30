@@ -710,6 +710,7 @@ def serve(gui, sock, seen, instance=None, instances=None, primary=None):
                                                                    "listProfiles", "loadCurrentProfile", "getProfilesDir")))
     details["mirror"] = bool(primary and details["config"] and mirror_ready())
     activity = {}
+    offered = {}
     checked = 0
     while time.monotonic() - received < 100:
         state = STATES.get(gui.run.value, "unknown")
@@ -723,12 +724,13 @@ def serve(gui, sock, seen, instance=None, instances=None, primary=None):
             if instances is not None and folders(instance.parent) != instances:
                 return
             current = task_info(gui) if policy["activity"] else {}
-            changed = activity != current
-            activity = current
+            newer = macro_updates({primary: instance}) if primary else {}
+            changed = activity != current or offered != newer
+            activity, offered = current, newer
         if changed or result or policy != last_policy or stream != last_stream or previous != state:
             last_policy = policy
             last_stream = stream
-            frame = dict(state=state, policy=policy, live=True, stream=stream, details={**details, **activity}, **result)
+            frame = dict(state=state, policy=policy, live=True, stream=stream, details={**details, **activity}, **offered, **result)
             if previous is None and len(json.dumps(dict(frame, **info))) <= 1536:
                 frame.update(info)
             sock.send(json.dumps(frame))
@@ -846,19 +848,43 @@ def macro_open(instances):
     return False
 
 
+def macro_updates(profiles):
+    """What Launcher says about newer Macro versions, by the first 8 characters of each profile ID."""
+    try:
+        names = {instance.name: device[:8] for device, instance in profiles.items()}
+        root = next(iter(profiles.values())).parent
+        data = json.loads((root / "remote-updates.json").read_text(encoding="utf-8-sig"))
+        found = {"macroUpdates": {names[k]: str(v)[:16] for k, v in data["updates"].items() if k in names}}
+        last = data["last"]
+        if last.get("folder") in names:
+            found["macroUpdate"] = {"id": names[last["folder"]], "state": str(last["state"])[:8],
+                                    "version": str(last["version"])[:16]}
+        return found
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
+        return {}
+
+
+def closed_frame(profiles, **extra):
+    instance = next(iter(profiles.values()))
+    frame = dict(state="closed", details=metadata(), policy=access(instance), **extra)
+    full = dict(frame, **macro_updates(profiles))
+    return json.dumps(full if len(json.dumps(full)) <= 1536 else frame)
+
+
 def launch_request(msg, profiles, seen):
     instance = profiles.get(msg.get("profile"))
     now = time.time() * 1000
     if (not instance or not access(instance)["controls"] or
-            msg.get("action") not in ("launch", "update-launcher") or msg["request"] in seen or
+            msg.get("action") not in ("launch", "update-launcher", "update-macro") or msg["request"] in seen or
             not now < msg.get("expires", 0) <= now + 30000):
         return False, False
-    if macro_open(folders(instance.parent)):
+    if macro_open(folders(instance.parent)) or macro_updates(profiles).get("macroUpdate", {}).get("state") == "updating":
         return False, True
     seen.append(msg["request"])
     name = json.loads((instance / "instance.json").read_text(encoding="utf-8-sig")).get("name") or instance.name
     url = ("fuzzylauncher://update-launcher" if msg["action"] == "update-launcher"
-           else "fuzzylauncher://launch?instance=" + urllib.parse.quote(name, safe=""))
+           else "fuzzylauncher://update-macro?folder=" + urllib.parse.quote(instance.name, safe="")
+           if msg["action"] == "update-macro" else "fuzzylauncher://launch?instance=" + urllib.parse.quote(name, safe=""))
     open_launcher_link(url)
     return True, False
 
@@ -867,17 +893,16 @@ def idle_socket(sock, profiles, parent, instances, seen):
     import websocket
     instance = next(iter(profiles.values()))
     sock.settimeout(2)
-    last_policy = None
+    last_shown = None
     sent = 0
     received = time.monotonic()
     while alive(parent) and time.monotonic() - received < 100:
         if folders(instance.parent) != instances or macro_open(instances):
             return
-        policy = access(instance)
-        if last_policy != policy:
-            sock.send(json.dumps(dict(state="closed", details=metadata(), policy=policy,
-                                      **(computer_info(instance) if not sent else {}))))
-            last_policy = policy
+        shown = access(instance), macro_updates(profiles)
+        if last_shown != shown:
+            sock.send(closed_frame(profiles, **(computer_info(instance) if not sent else {})))
+            last_shown = shown
             sent = time.monotonic()
         elif time.monotonic() - sent >= 45:
             sock.send("ping")
@@ -895,9 +920,8 @@ def idle_socket(sock, profiles, parent, instances, seen):
         if "request" not in msg:
             continue
         ok, busy = launch_request(msg, profiles, seen)
-        sock.send(json.dumps(dict(state="closed", details=metadata(), policy=access(instance),
-                                  request=msg["request"], busy=busy, ok=ok)))
-        if ok:
+        sock.send(closed_frame(profiles, request=msg["request"], busy=busy, ok=ok))
+        if ok and msg["action"] != "update-macro":
             return
 
 
