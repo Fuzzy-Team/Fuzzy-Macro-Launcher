@@ -55,17 +55,15 @@ echo
 rm "$root/instances/remote-computer-id"
 import -window root "$shots/macro-updated.png"
 
-# Keep Running is the fifth item of the menu beside the instance's name. Its question has the button to press focused.
+# Keep Running is in the menu beside the instance's name. Nothing here gives its question the keyboard, so this does.
 switch() {
   xdotool mousemove 1137 182 click 1
   sleep 2
-  xdotool key Down Down Down Down Down
-  sleep 1
   import -window root "$shots/keep-running-$1-menu.png"
-  xdotool key Return
+  xdotool mousemove 1037 326 click 1
   sleep 2
   import -window root "$shots/keep-running-$1.png"
-  xdotool key Return
+  xdotool search --onlyvisible --name "$2" windowfocus --sync key Return || fail "Keep Running didn't ask"
 }
 unit() { systemctl --user show --property="$1" --value "$service"; }
 is_waiting() { test "$(unit SubState)" = auto-restart; }
@@ -74,7 +72,7 @@ is_closed() { ! is_active && ! is_waiting && ! pgrep -f -- '--app=http://localho
 kept_runs() { test "$(jq '[.[] | select(.reason == "keepRunning")] | length' "$root"/instances/*/history.json)" = "$1"; }
 crash() { pkill -KILL -P "$(unit MainPID)" -f main.py; }
 
-switch on
+switch on "^Keep .* Running"
 wait_for 60 compgen -G "$HOME/.config/autostart/fuzzy-macro-keep-running-*.desktop" || fail "Keep Running didn't turn on"
 autostart=$(echo "$HOME"/.config/autostart/fuzzy-macro-keep-running-*.desktop)
 service=$(basename "$autostart" .desktop).service
@@ -111,7 +109,7 @@ fuzzy-macro-launcher fuzzylauncher://close
 wait_for 60 test ! -f "$root/running.json" || fail "The macro didn't close"
 sleep 3
 
-switch off
+switch off "^Stop Keeping .* Running"
 wait_for 60 test ! -f "$autostart" || fail "Keep Running didn't turn off"
 wait_for 10 test ! -f "$HOME/.config/systemd/user/$service" || fail "The service's file is still there"
 sleep 2
