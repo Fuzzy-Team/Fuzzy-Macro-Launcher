@@ -667,6 +667,17 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     return nil;
 }
 
+// The version with its channel and how many tests are on, like "Version 1.6.0, Beta channel, 2 tests on".
+static NSString *FMManagedVersion(FMInstance *instance) {
+    NSMutableArray *parts = [NSMutableArray arrayWithObject:[@"Version " stringByAppendingString:instance.version]];
+    NSString *commit = instance.commit;
+    if (commit) [parts addObject:[@"commit " stringByAppendingString:[commit substringToIndex:7]]];
+    if (instance.channel) [parts addObject:[instance.channel.capitalizedString stringByAppendingString:@" channel"]];
+    NSUInteger tests = instance.enabledTests.count;
+    if (tests) [parts addObject:[NSString stringWithFormat:@"%lu test%@ on", (unsigned long)tests, tests == 1 ? @"" : @"s"]];
+    return [parts componentsJoinedByString:@", "];
+}
+
 - (void)refresh {
     FMInstance *instance = [self selected];
     BOOL running = [self selectedRuns];
@@ -682,6 +693,7 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
         NSString *version = instance.version;
         NSString *commit = instance.commit;
         _subtitle.stringValue = !version ? @"Files missing"
+            : instance.managed ? FMManagedVersion(instance)
             : commit ? [NSString stringWithFormat:@"Version %@, commit %@", version, [commit substringToIndex:7]]
                      : [@"Version " stringByAppendingString:version];
     }
@@ -696,6 +708,7 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     _play.running = running;
     // Launching another instance while one runs asks to close it, so only a closing macro blocks it.
     _play.enabled = !_busy && (empty || (ready && !_closing));
+    _changeButton.title = instance.managed ? @"Updates & Support" : @"Change Version";
     _changeButton.enabled = ready && !_busy && [self canChangeInstance:instance];
     _moreButton.enabled = ready && !_busy;
     _launcherButton.hidden = !_launcherUpdate;
@@ -740,8 +753,9 @@ static FMRelease *FMNewerRelease(NSArray<FMRelease *> *releases, FMInstance *ins
     return nil;
 }
 
+// With the Testing Library, the macro decides what's newer from the channel chosen there.
 - (FMRelease *)updateFor:(FMInstance *)instance {
-    return FMNewerRelease(_releases, instance);
+    return instance.managed ? nil : FMNewerRelease(_releases, instance);
 }
 
 // Looks for new versions quietly, once the window is up. Offline just means no update shows.
@@ -790,7 +804,7 @@ static FMRelease *FMNewerRelease(NSArray<FMRelease *> *releases, FMInstance *ins
         if (!detail.length && other) detail = [NSString stringWithFormat:@"“%@” is %@.", other.name, otherState];
         if (!detail.length && instance.scheduleStart) {
             detail = [NSString stringWithFormat:@"Runs every day from %@ to %@%@.", FMClock(instance.scheduleStart), FMClock(instance.scheduleStop),
-                      instance.scheduleUpdate ? @", and updates first" : @""];
+                      instance.scheduleUpdate && !instance.managed ? @", and updates first" : @""];
         }
     }
     _detail.stringValue = detail ?: @"";
@@ -1263,23 +1277,32 @@ static BOOL FMIsCommitHash(NSString *text) {
     if (_task && [_runningFolder isEqualToString:instance.folder]) return [self stop];
     // The macro won't start without its permissions, so Setup comes first.
     if (!_setup.ready) return [self showSetup:nil];
+    [self play:instance library:nil];
+}
+
+// library opens the macro on its Testing Library ("1") or its Updates & Support ("updates"). nil just opens it.
+- (void)play:(FMInstance *)instance library:(NSString *)library {
     _startReason = nil;
     void (^go)(void) = ^{
         if (self->_task) {
             return [self closeRunningMacro:@"Close and Launch" reason:@"Only one Fuzzy Macro can run at a time."
-                                      then:^{ [self launch:instance autostart:NO unattended:NO]; }];
+                                      then:^{ [self launch:instance autostart:NO unattended:NO library:library]; }];
         }
-        [self launch:instance autostart:NO unattended:NO];
+        [self launch:instance autostart:NO unattended:NO library:library];
     };
     NSDictionary *warning = [_launcher warningForVersion:instance.version];
     if (!warning) return go();
     NSAlert *alert = FMAlert();
     alert.messageText = warning[@"title"];
     alert.informativeText = warning[@"message"];
-    [alert addButtonWithTitle:@"Change Version"];
-    [alert addButtonWithTitle:@"Launch Anyway"];
+    // With the Testing Library, versions change inside the macro, so it has to open for that.
+    BOOL managed = instance.managed;
+    [alert addButtonWithTitle:managed ? @"Launch Anyway" : @"Change Version"];
+    [alert addButtonWithTitle:managed ? @"Cancel" : @"Launch Anyway"];
     [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
-        if (response == NSAlertFirstButtonReturn) [self changeVersion:nil];
+        if (managed) {
+            if (response == NSAlertFirstButtonReturn) go();
+        } else if (response == NSAlertFirstButtonReturn) [self changeVersion:nil];
         else go();
     }];
 }
@@ -1302,11 +1325,15 @@ static BOOL FMIsCommitHash(NSString *text) {
 // autostart has the macro start once it's open, instead of waiting for Start. Unattended launches come from a
 // schedule, a restart or a link, with nobody there to answer the Chrome warning, so they skip it.
 - (void)launch:(FMInstance *)instance autostart:(BOOL)autostart unattended:(BOOL)unattended {
+    [self launch:instance autostart:autostart unattended:unattended library:nil];
+}
+
+- (void)launch:(FMInstance *)instance autostart:(BOOL)autostart unattended:(BOOL)unattended library:(NSString *)library {
     _restartToken++;
     __block NSString *python = nil, *addon = nil;
     BOOL sync = [self syncingProfiles];
     [self work:^BOOL(FMProgress progress, NSError **error) {
-        if (sync) [self->_launcher syncProfilesSkipping:nil];
+        if (sync) [self->_launcher syncProfilesSkipping:nil heldBack:NULL];
         NSString *found = nil;
         python = [self->_launcher pythonFor:instance replaceEnvironment:NO addonPath:&found progress:progress error:error];
         addon = found;
@@ -1314,7 +1341,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     } done:^(BOOL ok) {
         if (!ok && unattended) [self notify:[NSString stringWithFormat:@"“%@” didn't start", instance.name] body:@"The launcher shows what went wrong."];
         if (!ok) return;
-        if (unattended || !FMChromeBlocked()) return [self start:instance python:python addon:addon autostart:autostart];
+        if (unattended || !FMChromeBlocked()) return [self start:instance python:python addon:addon autostart:autostart library:library];
         NSAlert *alert = FMAlert();
         alert.messageText = @"Allow Google Chrome for the launcher";
         alert.informativeText = @"macOS is blocking this app from Google Chrome's files, so Fuzzy Macro can't open its window. "
@@ -1325,13 +1352,14 @@ static BOOL FMIsCommitHash(NSString *text) {
             if (response == NSAlertFirstButtonReturn) {
                 [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"]];
             } else {
-                [self start:instance python:python addon:addon autostart:NO];
+                [self start:instance python:python addon:addon autostart:NO library:library];
             }
         }];
     }];
 }
 
-- (void)start:(FMInstance *)instance python:(NSString *)python addon:(NSString *)addon autostart:(BOOL)autostart {
+- (void)start:(FMInstance *)instance python:(NSString *)python addon:(NSString *)addon autostart:(BOOL)autostart
+      library:(NSString *)library {
     FMUseSRGBDisplay();
     FMUseABCKeyboard();
     [[NSFileManager defaultManager] createFileAtPath:instance.logPath contents:nil attributes:nil];
@@ -1358,6 +1386,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     environment[@"FUZZY_RUN_STATE_FILE"] = _stateFile;
     // Versions that know it start the macro once it's open. Older ones ignore it.
     if (autostart) environment[@"FUZZY_AUTOSTART"] = @"1";
+    if (library) environment[@"FUZZY_OPEN_LIBRARY"] = library;
     task.environment = environment;
     task.standardOutput = log;
     task.standardError = log;
@@ -1512,7 +1541,65 @@ static BOOL FMIsCommitHash(NSString *text) {
     return [alert runModal] == NSAlertFirstButtonReturn;
 }
 
+- (void)openLibrary:(id)sender {
+    [self openLibraryPage:@"1"];
+}
+
+- (void)openUpdates:(id)sender {
+    [self openLibraryPage:@"updates"];
+}
+
+// The macro changes its own files from these pages, so nothing else may start it meanwhile.
+- (void)openLibraryPage:(NSString *)page {
+    FMInstance *instance = [self selected];
+    if (_busy || ![self canChangeInstance:instance]) return;
+    if (!_setup.ready) return [self showSetup:nil];
+    [self play:instance library:page];
+}
+
+- (void)disableTests:(id)sender {
+    FMInstance *instance = [self selected];
+    NSArray *tests = instance.enabledTests;
+    [self recover:@"disable" message:[NSString stringWithFormat:@"Disable all tests in “%@”?", instance.name]
+             info:[NSString stringWithFormat:@"%@Their settings and downloads are kept, so you can turn them on again in the Testing Library.",
+                   tests.count ? [NSString stringWithFormat:@"On now: %@. ", [tests componentsJoinedByString:@", "]] : @""]
+           button:@"Disable All" done:@"All tests are off."];
+}
+
+- (void)restoreWorking:(id)sender {
+    [self recover:@"restore" message:[NSString stringWithFormat:@"Restore the last working version of “%@”?", [self selected].name]
+             info:@"Fuzzy Macro goes back to the last version and tests that worked, with the settings saved with them. "
+                   "Profile changes made since then can be undone."
+           button:@"Restore" done:@"Restored the last working version."];
+}
+
+// Asks, then runs the macro's recovery script. It doesn't open the macro, so it works when that can't start.
+- (void)recover:(NSString *)action message:(NSString *)message info:(NSString *)info button:(NSString *)button done:(NSString *)done {
+    FMInstance *instance = [self selected];
+    if (_busy || ![self canChangeInstance:instance]) return;
+    NSAlert *alert = FMAlert();
+    alert.messageText = message;
+    alert.informativeText = info;
+    [alert addButtonWithTitle:button];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSAlertFirstButtonReturn) return;
+        // A schedule or a link can start it while the question is open.
+        if (self->_busy || [self->_runningFolder isEqualToString:instance.folder]) {
+            return [self setStatus:@"Close Fuzzy Macro first, then try again."];
+        }
+        // Calls off a restart that's waiting after a crash.
+        self->_restartToken++;
+        [self work:^BOOL(FMProgress progress, NSError **error) {
+            return [self->_launcher recover:instance action:action progress:progress error:error];
+        } done:^(BOOL ok) {
+            if (ok) [self setStatus:done];
+        }];
+    }];
+}
+
 - (void)changeVersion:(id)sender {
+    if ([self selected].managed) return [self openUpdates:nil];
     if ([self canChangeInstance:[self selected]]) [self pickVersionOnCommit:NO];
 }
 
@@ -1538,12 +1625,17 @@ static BOOL FMIsCommitHash(NSString *text) {
 // Two repairs: the instance's own files, or the Python environment all instances share.
 - (void)repair:(id)sender {
     FMInstance *instance = [self selected];
+    // The macro's updater has its own record of the files, so they go back with Restore Last Working Version.
+    BOOL files = !(instance.managed && instance.hasUpdateRecord);
     NSAlert *alert = FMAlert();
     alert.messageText = [NSString stringWithFormat:@"Repair “%@”", instance.name];
-    alert.informativeText = @"Repair Install puts this version's files back, the way an update does. Your profiles and patterns are kept.\n\n"
+    alert.informativeText = !files ? @"Repair Environment replaces fuzzy-macro-env in your home folder, the Python environment every copy of "
+                             "Fuzzy Macro uses. The old one goes to the Trash.\n\n"
+                             "To put this instance's files back, use Restore Last Working Version in the More menu."
+                           : @"Repair Install puts this version's files back, the way an update does. Your profiles and patterns are kept.\n\n"
                              "Repair Environment replaces fuzzy-macro-env in your home folder, the Python environment every copy of "
                              "Fuzzy Macro uses. The old one goes to the Trash.";
-    [alert addButtonWithTitle:@"Repair Install"];
+    if (files) [alert addButtonWithTitle:@"Repair Install"];
     NSButton *environment = [alert addButtonWithTitle:@"Repair Environment"];
     for (FMInstance *other in _instances) {
         if ([_launcher.keepAlive isOnForFolder:other.folder]) {
@@ -1554,6 +1646,8 @@ static BOOL FMIsCommitHash(NSString *text) {
     }
     [alert addButtonWithTitle:@"Cancel"];
     NSModalResponse response = [alert runModal];
+    // Without Repair Install, the buttons are one place earlier.
+    if (!files) response++;
     if (response == NSAlertFirstButtonReturn) {
         [self repairInstall:instance];
     } else if (response == NSAlertSecondButtonReturn && _task) {
@@ -1946,7 +2040,7 @@ static BOOL FMIsCommitHash(NSString *text) {
 - (void)syncProfiles {
     if (![self syncingProfiles]) return;
     NSString *running = _runningFolder;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ [self->_launcher syncProfilesSkipping:running]; });
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ [self->_launcher syncProfilesSkipping:running heldBack:NULL]; });
 }
 
 // The page where profiles are backed up, restored and shared between instances.
@@ -2179,7 +2273,8 @@ static BOOL FMIsCommitHash(NSString *text) {
     if (action == @selector(pairRemote:)) return _instances.count > 0;
     if (action == @selector(delete:) || action == @selector(rename:) || action == @selector(duplicate:)) return ready && ![self selectedRuns];
     if (action == @selector(changeVersion:) || action == @selector(updateFromCommit:) ||
-        action == @selector(goBack:) || action == @selector(repair:)) return ready && [self canChangeInstance:[self selected]];
+        action == @selector(openLibrary:) || action == @selector(openUpdates:) || action == @selector(disableTests:) ||
+        action == @selector(restoreWorking:) || action == @selector(goBack:) || action == @selector(repair:)) return ready && [self canChangeInstance:[self selected]];
     return YES;
 }
 
@@ -2210,8 +2305,17 @@ static BOOL FMIsCommitHash(NSString *text) {
 
     add(@"Copy Start Link", @selector(copyStartLink:));
     [menu addItem:[NSMenuItem separatorItem]];
-    add(@"Change Version…", @selector(changeVersion:));
-    add(@"Update from a Commit…", @selector(updateFromCommit:));
+    if (instance.managed) {
+        if (instance.hasLibrary) add(@"Testing Library…", @selector(openLibrary:));
+        add(@"Updates & Support…", @selector(openUpdates:));
+        if (instance.recoverScript) {
+            add(@"Disable All Tests…", @selector(disableTests:));
+            add(@"Restore Last Working Version…", @selector(restoreWorking:));
+        }
+    } else {
+        add(@"Change Version…", @selector(changeVersion:));
+        add(@"Update from a Commit…", @selector(updateFromCommit:));
+    }
     NSString *previous = [_launcher previousVersionOf:instance];
     if (previous) add([NSString stringWithFormat:@"Go Back to %@…", previous], @selector(goBack:));
     add(@"Repair…", @selector(repair:));
@@ -2396,7 +2500,8 @@ static BOOL FMIsCommitHash(NSString *text) {
     [self reloadSelecting:instance.folder];
     _startReason = reason;
     // An instance installed from a commit stays on it, since that was chosen on purpose.
-    if (update && !instance.commit && ![_launcher.keepAlive isOnForFolder:instance.folder]) [self updateThenLaunch:instance autostart:autostart];
+    // With the Testing Library, updates wait for the player to accept them in the macro.
+    if (update && !instance.managed && !instance.commit && ![_launcher.keepAlive isOnForFolder:instance.folder]) [self updateThenLaunch:instance autostart:autostart];
     else [self launch:instance autostart:autostart unattended:YES];
     return nil;
 }
@@ -2460,6 +2565,12 @@ static BOOL FMIsCommitHash(NSString *text) {
     update.frame = NSMakeRect(0, 4, 300, 20);
     update.state = instance.scheduleUpdate ? NSControlStateValueOn : NSControlStateValueOff;
     update.toolTip = @"Installs the newest version first. If it can't, it starts the one it has. Go Back returns to the old one.";
+    if (instance.managed) {
+        update.enabled = NO;
+        alert.informativeText = @"Fuzzy Macro starts at the first time and closes at the second, every day. The launcher has to be open, "
+                                 "so turn on Open at startup in Settings to keep the schedule after a restart. This version updates from "
+                                 "Updates & Support inside Fuzzy Macro, so it isn't updated before starting.";
+    }
     [box addSubview:update];
     alert.accessoryView = box;
     if ([alert runModal] != NSAlertFirstButtonReturn) return;

@@ -402,12 +402,15 @@ static NSString *FMList(NSArray<NSString *> *names) {
     _syncButton.enabled = NO;
     self.note = @"Syncing…";
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSUInteger count = [self->_launcher syncProfilesSkipping:running];
+        BOOL heldBack = NO;
+        NSUInteger count = [self->_launcher syncProfilesSkipping:running heldBack:&heldBack];
         dispatch_async(dispatch_get_main_queue(), ^{
             self.busy = self->_busy;
-            self.note = count == 0 ? @"Everything is up to date."
-                      : count == 1 ? @"Updated 1 profile."
-                                   : [NSString stringWithFormat:@"Updated %lu profiles.", (unsigned long)count];
+            NSString *result = count == 1 ? @"Updated 1 profile."
+                             : count ? [NSString stringWithFormat:@"Updated %lu profiles.", (unsigned long)count]
+                             : heldBack ? @"" : @"Everything is up to date.";
+            if (heldBack) result = [result stringByAppendingFormat:@"%@Instances on different builds weren't synced.", count ? @" " : @""];
+            self.note = result;
         });
     });
 }
