@@ -873,14 +873,27 @@ def closed_frame(profiles, **extra):
     return text if len(text.encode("utf-16-le")) <= 3072 else json.dumps(frame, ensure_ascii=False)
 
 
+# An update Launcher was sent but hasn't reported yet: what it last reported, and when to stop waiting for more.
+unreported = None
+
+
+def update_busy(profiles):
+    global unreported
+    last = macro_updates(profiles).get("macroUpdate")
+    if unreported and (last != unreported[0] or time.monotonic() > unreported[1]):
+        unreported = None
+    return bool(unreported) or (last or {}).get("state") == "updating"
+
+
 def launch_request(msg, profiles, seen):
+    global unreported
     instance = profiles.get(msg.get("profile"))
     now = time.time() * 1000
     if (not instance or not access(instance)["controls"] or
             msg.get("action") not in ("launch", "update-launcher", "update-macro") or msg["request"] in seen or
             not now < msg.get("expires", 0) <= now + 30000):
         return False, False
-    if macro_open(folders(instance.parent)) or macro_updates(profiles).get("macroUpdate", {}).get("state") == "updating":
+    if macro_open(folders(instance.parent)) or update_busy(profiles):
         return False, True
     seen.append(msg["request"])
     name = json.loads((instance / "instance.json").read_text(encoding="utf-8-sig")).get("name") or instance.name
@@ -890,9 +903,11 @@ def launch_request(msg, profiles, seen):
     before = macro_updates(profiles).get("macroUpdate")
     open_launcher_link(url)
     if msg["action"] == "update-macro":
-        # Launcher reports the update within a moment. Until then, another request wouldn't be told it's busy.
+        # Launcher usually reports the update within a moment. If it's slower, other requests are told it's busy.
+        unreported = before, time.monotonic() + 30
         for _ in range(20):
-            if macro_updates(profiles).get("macroUpdate") != before:
+            update_busy(profiles)
+            if not unreported:
                 break
             time.sleep(0.1)
     return True, False
