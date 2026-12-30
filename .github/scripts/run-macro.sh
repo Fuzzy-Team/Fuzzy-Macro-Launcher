@@ -68,7 +68,7 @@ switch() {
 unit() { systemctl --user show --property="$1" --value "$service"; }
 is_waiting() { test "$(unit SubState)" = auto-restart; }
 is_active() { test "$(unit SubState)" = running; }
-is_closed() { ! is_active && ! is_waiting && ! pgrep -f -- '--app=http://localhost'; }
+is_closed() { [[ $(unit SubState) =~ ^(dead|failed)$ ]] && ! pgrep -f -- '--app=http://localhost'; }
 kept_runs() { test "$(jq '[.[] | select(.reason == "keepRunning")] | length' "$root"/instances/*/history.json)" = "$1"; }
 crash() { pkill -KILL -P "$(unit MainPID)" -f main.py; }
 
