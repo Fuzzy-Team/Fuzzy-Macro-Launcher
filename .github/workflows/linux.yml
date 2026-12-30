@@ -115,25 +115,6 @@ jobs:
           name: screens-${{ matrix.package }}
           path: screens
 
-  repeat:
-    needs: linux
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        settle: [0, 3]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: linux
-          path: dist
-      - run: |
-          sudo apt-get update -q && sudo apt-get install -yq sway grim jq xdotool imagemagick xvfb xwayland dbus-x11 ./dist/*-Linux-x64.deb
-          export SESSIONS=$(printf 'xwayland %.0s' $(seq 40)) SETTLE=${{ matrix.settle }}
-          .github/scripts/open-launcher.sh screens fuzzy-macro-launcher
-        shell: bash
-
   # Launches, updates and keeps running the real macro from its Linux branch. Its own bugs can fail this, so a release doesn't wait for it.
   macro:
     needs: linux

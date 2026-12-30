@@ -16,7 +16,6 @@ if [ "${1:-}" = --inside ]; then
   # On the screen now.
   session=$2 shots=$3
   shift 3
-  sleep "${SETTLE:-0}"
   "$@" > "$shots/$session.log" 2>&1 &
   found=
   for _ in $(seq 60); do
@@ -52,7 +51,7 @@ self=$(realpath "$0")
 export XDG_RUNTIME_DIR=$(mktemp -d)
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
 status=0
-for session in ${SESSIONS:-x11 xwayland wayland}; do
+for session in x11 xwayland wayland; do
   unset DISPLAY WAYLAND_DISPLAY
   if [ "$session" = x11 ]; then
     timeout 120 xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- "$self" --inside x11 "$shots" "$@"
