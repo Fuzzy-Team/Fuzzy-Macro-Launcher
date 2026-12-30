@@ -195,6 +195,9 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     unsigned long long _birth;
     BOOL _checkedRun;
     NSTask *_remoteMonitor;
+    // The last macro update asked for from the Remote dashboard: folder, state (updating, updated or failed) and
+    // version. _sharedUpdates is what the Remote bridge was last told.
+    NSDictionary *_remoteUpdate, *_sharedUpdates;
     NSString *_runningFolder;
     BOOL _opened, _closing, _probing;
     // The macro's own run state, from a file it writes: 0 stopping, 1 starting, 2 running, 4 reconnecting,
@@ -2125,6 +2128,54 @@ static BOOL FMIsCommitHash(NSString *text) {
     });
 }
 
+// fuzzylauncher://update-macro?folder=, from the Remote dashboard. It installs the instance's newest version without
+// asking and leaves the macro closed. The dashboard shows how it went.
+- (void)updateMacroFromLink:(NSString *)folder {
+    FMInstance *instance = [self instanceInFolder:folder];
+    // A second request while one is installing leaves the first one's progress alone.
+    if (!instance || [_remoteUpdate[@"state"] isEqual:@"updating"]) return;
+    if (!_launcher.platform || _task || _busy || ![self canChangeInstance:instance]) {
+        _remoteUpdate = @{@"folder": folder, @"state": @"failed", @"version": @""};
+        return [self setStatus:[NSString stringWithFormat:@"“%@” can update once Macro is closed.", instance.name]];
+    }
+    // A restart that was waiting after a crash would open the macro again.
+    _restartToken++;
+    _remoteUpdate = @{@"folder": folder, @"state": @"updating", @"version": [self updateFor:instance].tag ?: @""};
+    __block NSArray *releases = nil;
+    __block NSString *updated = nil, *failed = nil;
+    [self work:^BOOL(FMProgress progress, NSError **error) {
+        progress(-1, @"Checking for updates");
+        NSError *problem = nil;
+        releases = [self->_launcher releases:&problem];
+        FMRelease *release = FMNewerRelease(releases, instance);
+        if (releases && !release) updated = instance.version;
+        else if (release && [self->_launcher installRelease:release.tag into:instance progress:progress error:&problem]) updated = release.tag;
+        if (!updated) failed = problem.localizedDescription ?: @"Something went wrong.";
+        return YES;
+    } done:^(BOOL ok) {
+        if (releases.count) self->_releases = releases;
+        self->_remoteUpdate = @{@"folder": folder, @"state": updated ? @"updated" : @"failed", @"version": updated ?: @""};
+        if (updated) [self setStatus:[NSString stringWithFormat:@"“%@” is on %@.", instance.name, updated]];
+        else [self notify:[NSString stringWithFormat:@"“%@” couldn't update", instance.name] body:failed];
+    }];
+}
+
+// Tells the Remote bridge which instances have a newer version and how the last update from the dashboard went.
+- (void)shareUpdates {
+    if (_task) _remoteUpdate = nil;
+    NSString *folder = [_launcher.root stringByAppendingPathComponent:@"instances"];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:[folder stringByAppendingPathComponent:@"remote-computer-id"]]) return;
+    NSMutableDictionary *updates = [NSMutableDictionary dictionary];
+    for (FMInstance *instance in _instances) {
+        FMRelease *update = [self updateFor:instance];
+        if (update && ![_launcher.keepAlive isOnForFolder:instance.folder]) updates[instance.folder] = update.tag;
+    }
+    NSDictionary *shared = @{@"updates": updates, @"last": _remoteUpdate ?: @{}};
+    if ([shared isEqual:_sharedUpdates]) return;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:shared options:0 error:nil];
+    if ([data writeToFile:[folder stringByAppendingPathComponent:@"remote-updates.json"] atomically:YES]) _sharedUpdates = shared;
+}
+
 - (void)updateLauncher:(id)sender {
     FMLauncherUpdate *update = _launcherUpdate;
     if (!update || _busy) return;
@@ -2500,6 +2551,12 @@ static BOOL FMIsCommitHash(NSString *text) {
         return;
     }
     if ([action isEqualToString:@"update-launcher"]) return [self updateLauncherFromLink];
+    if ([action isEqualToString:@"update-macro"]) {
+        for (NSURLQueryItem *item in [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].queryItems) {
+            if ([item.name isEqualToString:@"folder"] && item.value) return [self updateMacroFromLink:item.value];
+        }
+        return;
+    }
     if (![action isEqualToString:@"launch"] && ![action isEqualToString:@"start"]) return;
     NSString *name = nil;
     for (NSURLQueryItem *item in [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].queryItems) {
@@ -2627,6 +2684,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     [self readMacroState];
     [self measureUsage];
     [self runSchedules];
+    [self shareUpdates];
     if (-[_updatesCheckedAt timeIntervalSinceNow] > 6 * 3600) {
         _updatesCheckedAt = [NSDate date];
         [self checkForUpdates];
