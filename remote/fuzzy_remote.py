@@ -880,7 +880,8 @@ unreported = None
 def update_busy(profiles):
     global unreported
     last = macro_updates(profiles).get("macroUpdate")
-    if unreported and (last != unreported[0] or time.monotonic() > unreported[1]):
+    # Nothing to read isn't a report. The file can be briefly unreadable while Launcher replaces it.
+    if unreported and (last and last != unreported[0] or time.monotonic() > unreported[1]):
         unreported = None
     return bool(unreported) or (last or {}).get("state") == "updating"
 
