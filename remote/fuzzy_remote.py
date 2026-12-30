@@ -306,6 +306,106 @@ def configure(gui, manager, msg, instance, primary, seen):
     return saved
 
 
+def tasks_ready(gui, manager):
+    return hasattr(manager, "loadAllSettings") and all(callable(getattr(gui, name, None)) for name in (
+        "getManualPlanterData", "getAutoPlanterData", "resetManualPlanterTimer", "resetAutoPlanterTimer"))
+
+
+def interrupts_ready(gui):
+    """Newer Macros share the slot that interrupts a task and the queue that names a planter to harvest."""
+    return hasattr(gui, "remoteSkipTask") and hasattr(gui, "remotePlanterCommands")
+
+
+def planter_rows(gui, settings):
+    """The planters Macro has placed, with the seconds until it harvests each one."""
+    mode = int(settings.get("planters_mode") or 0)
+    if mode == 1:
+        data = gui.getManualPlanterData()
+        fields, times = data.get("fields", []), data.get("harvestTimes", [])
+        slots = [(name, fields[i] if i < len(fields) else "", times[i] if i < len(times) else 0)
+                 for i, name in enumerate(data.get("planters", []))]
+    elif mode == 2:
+        slots = [(slot.get("planter"), slot.get("field"), slot.get("harvest_time"))
+                 for slot in gui.getAutoPlanterData().get("planters", [])]
+    else:
+        slots = []
+    # Newer Macros can hold planter timers, and keep a planter's set time of day.
+    due = getattr(gui, "getPlanterDueTimes", lambda: [])()
+    now = time.time() - getattr(gui, "getPlanterHeldSeconds", lambda: 0)()
+    # The stored time tells one planting from the next in the same slot.
+    return mode, [dict(slot=i, planter=str(name)[:48], field=str(field or "")[:48], due=max(0, int(float(harvest or 0))),
+                       seconds=max(0, int(float((due[i] if i < len(due) else harvest) or 0) - now)))
+                  for i, (name, field, harvest) in enumerate(slots[:8]) if name]
+
+
+def cooldown_rows(settings):
+    """Enabled collectibles and machines with the seconds until each is ready, and whether they can be reset."""
+    try:
+        from modules.misc import cooldowns
+        now = time.time()
+        rows = [dict(name=str(name)[:48], seconds=max(0, int(ready - now)))
+                for name, ready in cooldowns.get_cooldown_rows(settings)[:48]]
+        return rows, hasattr(cooldowns, "reset_cooldown")
+    except Exception:
+        return [], False
+
+
+def tasks_snapshot(gui, manager):
+    settings = manager.loadAllSettings()
+    mode, planters = planter_rows(gui, settings)
+    cooldowns, resettable = cooldown_rows(settings)
+    return dict(planting=mode in (1, 2), planters=planters, cooldowns=cooldowns, resettable=resettable,
+                interrupts=interrupts_ready(gui), state=STATES.get(gui.run.value, "unknown"))
+
+
+def tasks(gui, manager, msg, instance, primary, seen):
+    token, action = msg["tasks"], msg.get("action")
+    now = time.time() * 1000
+    if (not primary or msg.get("profile") != primary or token in seen or
+            not now < msg["expires"] <= now + 15000 or not access(instance)["controls"]):
+        return {"error": "denied"}
+    seen.append(token)
+    if action in ("harvest", "skip", "reset", "rejoin") and gui.run.value != 2:
+        return {"error": "stopped"}
+    if action in ("harvest", "skip", "reset"):
+        if not interrupts_ready(gui):
+            return {"error": "denied"}
+        # Macro handles one interruption at a time, and a second would replace the first.
+        if gui.remoteSkipTask.value:
+            return {"error": "busy"}
+        from modules.controls import sleep
+    if action in ("harvest", "clear"):
+        mode, planters = planter_rows(gui, manager.loadAllSettings())
+        # The slot may have been harvested and replanted since the dashboard loaded.
+        row = next((row for row in planters if all(row[key] == msg.get(key) for key in ("slot", "planter", "field", "due"))), None)
+        if not row:
+            return {"error": "stale"}
+        if action == "clear":
+            if not (gui.resetManualPlanterTimer if mode == 1 else gui.resetAutoPlanterTimer)(row["slot"]):
+                return {"error": "failed"}
+        elif not row["field"]:
+            return {"error": "failed"}
+        else:
+            gui.remotePlanterCommands.put(dict(action="collect", mode=mode, index=row["slot"],
+                                               planter=row["planter"], field=row["field"]))
+            gui.remoteSkipTask.value = sleep.INTERRUPT_COLLECT_PLANTER
+    elif action == "cooldown":
+        from modules.misc import cooldowns
+        if not cooldowns.reset_cooldown(str(msg.get("name")), manager.loadAllSettings())[0]:
+            return {"error": "stale"}
+    elif action == "skip":
+        gui.remoteSkipTask.value = sleep.INTERRUPT_SKIP
+    elif action == "reset":
+        gui.remoteSkipTask.value = sleep.INTERRUPT_RESET
+    elif action == "rejoin":
+        gui.run.value = 4
+    elif action != "read":
+        return {"error": "denied"}
+    if action == "clear" and hasattr(gui, "_eelLoop"):
+        gui._eelLoop.run_callback_threadsafe(gui.gevent.spawn, gui.updateGUI)
+    return tasks_snapshot(gui, manager)
+
+
 MIRROR_READ = frozenset("""
 getRunState getRecentLogs getMacroVersion getQuestObjectiveTypes getQuestGatherDefaults getPatterns
 getDefaultPatterns getManualPlanterData getAutoPlanterData getPlanterDropPlanters getModelStatus
@@ -725,6 +825,7 @@ def serve(gui, sock, seen, instance=None, instances=None, primary=None):
     details["config"] = bool(primary and hasattr(gui, "isAnyToolRunning") and
                              all(hasattr(manager, key) for key in ("_getMacroProfileStore", "switchProfile",
                                                                    "listProfiles", "loadCurrentProfile", "getProfilesDir")))
+    details["tasks"] = bool(primary and tasks_ready(gui, manager))
     details["mirror"] = bool(primary and details["config"] and mirror_ready())
     activity = {}
     offered = {}
@@ -786,6 +887,13 @@ def serve(gui, sock, seen, instance=None, instances=None, primary=None):
                     raise ValueError("Large configuration")
             except Exception:
                 reply = json.dumps({"config": msg["config"], "payload": {"error": "failed"}})
+            sock.send(reply)
+        elif "tasks" in msg:
+            try:
+                payload = tasks(gui, manager, msg, instance, primary, seen) if details["tasks"] else {"error": "denied"}
+                reply = json.dumps({"tasks": msg["tasks"], "payload": payload}, allow_nan=False)
+            except Exception:
+                reply = json.dumps({"tasks": msg["tasks"], "payload": {"error": "failed"}})
             sock.send(reply)
         elif "mirror" in msg:
             try:
