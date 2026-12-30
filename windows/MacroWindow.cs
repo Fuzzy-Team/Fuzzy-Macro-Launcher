@@ -126,11 +126,13 @@ namespace FuzzyMacroLauncher
         }
     }
 
-    // The CPU and memory of the macro and everything it started. The macro runs elevated, and the launcher
-    // doesn't, so processes are opened for limited information only, which Windows allows.
+    // The CPU and memory of the macro and everything it started. A macro can run as administrator
+    // when the launcher doesn't, so processes are opened for limited information only, which Windows allows.
     class UsageMeter
     {
+        const uint Terminate = 0x0001;
         const uint QueryLimitedInformation = 0x1000;
+        const int AccessDenied = 5;
 
 #pragma warning disable 0169, 0649
         [StructLayout(LayoutKind.Sequential)]
@@ -149,7 +151,7 @@ namespace FuzzyMacroLauncher
         }
 #pragma warning restore 0169, 0649
 
-        [DllImport("kernel32.dll")]
+        [DllImport("kernel32.dll", SetLastError = true)]
         static extern IntPtr OpenProcess(uint access, bool inherit, int process);
 
         [DllImport("kernel32.dll")]
@@ -160,6 +162,15 @@ namespace FuzzyMacroLauncher
 
         [DllImport("kernel32.dll")]
         static extern bool CloseHandle(IntPtr handle);
+
+        // Whether this launcher may end the process. Windows refuses when only that one runs as administrator.
+        public static bool CanEnd(int id)
+        {
+            var handle = OpenProcess(Terminate, false, id);
+            if (handle == IntPtr.Zero) return Marshal.GetLastWin32Error() != AccessDenied;
+            CloseHandle(handle);
+            return true;
+        }
 
         // The processor time each process had used at the last measurement, and when that was.
         public static long Birth(int id)

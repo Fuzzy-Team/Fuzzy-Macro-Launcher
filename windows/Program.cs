@@ -46,20 +46,6 @@ namespace FuzzyMacroLauncher
                 mutex.Dispose();
                 return;
             }
-            bool skipElevate = args.Contains("--login") || args.Contains("--no-elevate") || args.Contains("--restarted");
-            if (!skipElevate && !Launcher.IsElevated && new Launcher().RemoteControlsEnabled())
-            {
-                mutex.ReleaseMutex();
-                mutex.Dispose();
-                if (RelaunchElevated(link)) return;
-                mutex = new Mutex(true, "Local\\FuzzyMacroLauncher", out first);
-                if (!first)
-                {
-                    Forward(link ?? "");
-                    mutex.Dispose();
-                    return;
-                }
-            }
             // Groups Fuzzy Macro's launcher window under the launcher's taskbar button. window.js sets the same ID.
             if (new Launcher().BoolSetting("launcherWindow", false))
                 SetCurrentProcessExplicitAppUserModelID("FuzzyTeam.FuzzyMacroLauncher");
@@ -72,20 +58,6 @@ namespace FuzzyMacroLauncher
                 mutex.ReleaseMutex();
                 mutex.Dispose();
             }
-        }
-
-        static bool RelaunchElevated(string link)
-        {
-            try
-            {
-                var arguments = link != null ? "\"" + link.Replace("\"", "\\\"") + "\" --restarted" : "--restarted";
-                return Process.Start(new ProcessStartInfo(Application.ExecutablePath, arguments)
-                {
-                    UseShellExecute = true,
-                    Verb = "runas",
-                }) != null;
-            }
-            catch (System.ComponentModel.Win32Exception) { return false; }
         }
 
         static string PipeName
