@@ -2138,6 +2138,8 @@ static BOOL FMIsCommitHash(NSString *text) {
         _remoteUpdate = @{@"folder": folder, @"state": @"failed", @"version": @""};
         return [self setStatus:[NSString stringWithFormat:@"“%@” can update once Macro is closed.", instance.name]];
     }
+    // A restart that was waiting after a crash would open the macro again.
+    _restartToken++;
     _remoteUpdate = @{@"folder": folder, @"state": @"updating", @"version": [self updateFor:instance].tag ?: @""};
     __block NSArray *releases = nil;
     __block NSString *updated = nil, *failed = nil;

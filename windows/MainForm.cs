@@ -1525,6 +1525,8 @@ namespace FuzzyMacroLauncher
                 SetStatus("“" + instance.Name + "” can update once Macro is closed.");
                 return;
             }
+            // A restart that was waiting after a crash would open the macro again.
+            restartToken++;
             var offered = UpdateFor(instance);
             SetRemoteUpdate(folder, "updating", offered != null ? offered.Tag : "");
             List<Release> found = null;
@@ -2412,9 +2414,11 @@ namespace FuzzyMacroLauncher
                 {
                     try {
                         remoteMonitor = Process.Start(new ProcessStartInfo(python,
-                            "-I \"" + Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "remote", "fuzzy_remote.py") + "\" \"" + Path.Combine(launcher.Root, "instances") + "\" --monitor " + Process.GetCurrentProcess().Id)
+                            "-I \"" + Path.Combine(launcher.RemoteFolder(), "fuzzy_remote.py") + "\" \"" + Path.Combine(launcher.Root, "instances") + "\" --monitor " + Process.GetCurrentProcess().Id)
                             { UseShellExecute = false, CreateNoWindow = true });
                     } catch (Win32Exception) {}
+                    catch (IOException) {}
+                    catch (UnauthorizedAccessException) {}
                 }
             }
 

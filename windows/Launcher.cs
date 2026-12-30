@@ -603,6 +603,28 @@ namespace FuzzyMacroLauncher
             return data.TryGetValue("controls", out controls) && (object.Equals(controls, true) || object.Equals(controls, 1));
         }
 
+        string remoteFolder;
+
+        // The folder with the Remote bridge. Self-updates replace only the executable, so it carries the bridge inside
+        // it and writes it out once each time the launcher opens.
+        public string RemoteFolder()
+        {
+            // Launching and the timer can both ask first.
+            lock (Json)
+            {
+                if (remoteFolder != null) return remoteFolder;
+                var folder = Path.Combine(Root, "remote");
+                Directory.CreateDirectory(folder);
+                foreach (var name in new[] { "fuzzy_remote.py", "install.py", "requirements.txt" })
+                {
+                    using (var source = typeof(Launcher).Assembly.GetManifestResourceStream(name))
+                    using (var output = File.Create(Path.Combine(folder, name)))
+                        source.CopyTo(output);
+                }
+                return remoteFolder = folder;
+            }
+        }
+
         // What the Remote bridge was last told about updates.
         string sharedUpdates;
 
@@ -613,9 +635,13 @@ namespace FuzzyMacroLauncher
             if (!File.Exists(Path.Combine(InstancesPath, "remote-computer-id"))) return;
             var text = Json.Serialize(new Dictionary<string, object> { { "updates", updates }, { "last", last } });
             if (text == sharedUpdates) return;
+            var path = Path.Combine(InstancesPath, "remote-updates.json");
             try
             {
-                File.WriteAllText(Path.Combine(InstancesPath, "remote-updates.json"), text);
+                // Swapped in whole, since the bridge may be reading it.
+                File.WriteAllText(path + ".tmp", text);
+                if (File.Exists(path)) File.Replace(path + ".tmp", path, null);
+                else File.Move(path + ".tmp", path);
                 sharedUpdates = text;
             }
             catch (IOException) { }
@@ -2125,7 +2151,7 @@ namespace FuzzyMacroLauncher
                 throw new LauncherException(broken);
             }
 
-            var installer = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "remote", "install.py");
+            var installer = Path.Combine(RemoteFolder(), "install.py");
             progress(-1, "Preparing Remote");
             if (!File.Exists(installer) || Output(python, "-s \"" + installer + "\"") == null)
                 throw new LauncherException("Remote setup failed. Check your internet connection and try Launch again.");

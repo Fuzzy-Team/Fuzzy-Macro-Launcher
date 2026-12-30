@@ -868,7 +868,9 @@ def closed_frame(profiles, **extra):
     instance = next(iter(profiles.values()))
     frame = dict(state="closed", details=metadata(), policy=access(instance), **extra)
     full = dict(frame, **macro_updates(profiles))
-    return json.dumps(full if len(json.dumps(full)) <= 1536 else frame)
+    # The server counts UTF-16 units, and escaping a computer name written in emoji would take six times the room.
+    text = json.dumps(full, ensure_ascii=False)
+    return text if len(text.encode("utf-16-le")) <= 3072 else json.dumps(frame, ensure_ascii=False)
 
 
 def launch_request(msg, profiles, seen):
@@ -885,7 +887,14 @@ def launch_request(msg, profiles, seen):
     url = ("fuzzylauncher://update-launcher" if msg["action"] == "update-launcher"
            else "fuzzylauncher://update-macro?folder=" + urllib.parse.quote(instance.name, safe="")
            if msg["action"] == "update-macro" else "fuzzylauncher://launch?instance=" + urllib.parse.quote(name, safe=""))
+    before = macro_updates(profiles).get("macroUpdate")
     open_launcher_link(url)
+    if msg["action"] == "update-macro":
+        # Launcher reports the update within a moment. Until then, another request wouldn't be told it's busy.
+        for _ in range(20):
+            if macro_updates(profiles).get("macroUpdate") != before:
+                break
+            time.sleep(0.1)
     return True, False
 
 
