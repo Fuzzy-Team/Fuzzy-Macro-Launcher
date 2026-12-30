@@ -327,7 +327,8 @@ def planter_rows(gui, settings):
     # Newer Macros can hold planter timers, and keep a planter's set time of day.
     due = getattr(gui, "getPlanterDueTimes", lambda: [])()
     now = time.time() - getattr(gui, "getPlanterHeldSeconds", lambda: 0)()
-    return mode, [dict(slot=i, planter=str(name)[:48], field=str(field or "")[:48],
+    # The stored time tells one planting from the next in the same slot.
+    return mode, [dict(slot=i, planter=str(name)[:48], field=str(field or "")[:48], due=max(0, int(float(harvest or 0))),
                        seconds=max(0, int(float((due[i] if i < len(due) else harvest) or 0) - now)))
                   for i, (name, field, harvest) in enumerate(slots[:8]) if name]
 
@@ -371,7 +372,7 @@ def tasks(gui, manager, msg, instance, primary, seen):
     if action in ("harvest", "clear"):
         mode, planters = planter_rows(gui, manager.loadAllSettings())
         # The slot may have been harvested and replanted since the dashboard loaded.
-        row = next((row for row in planters if all(row[key] == msg.get(key) for key in ("slot", "planter", "field"))), None)
+        row = next((row for row in planters if all(row[key] == msg.get(key) for key in ("slot", "planter", "field", "due"))), None)
         if not row:
             return {"error": "stale"}
         if action == "clear":
