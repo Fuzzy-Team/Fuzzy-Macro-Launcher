@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 
 SERVICE = "Fuzzy Remote"
-USER_AGENT = "Fuzzy-Remote-Launcher/0.9.2"
+USER_AGENT = "Fuzzy-Remote-Launcher/0.10.0"
 API = "https://api.fuzzymacro.com"
 LOCAL = "http://127.0.0.1:8787"
 STATES = {0: "stopping", 1: "starting", 2: "running", 3: "ready",
@@ -686,7 +686,7 @@ def computer_info(instance):
 
 
 def metadata(gui=None):
-    info = {"launcher": "0.9.2", "platform": sys.platform, "update": True}
+    info = {"launcher": "0.10.0", "platform": sys.platform, "update": True}
     if gui:
         info.update(protocol=getattr(gui, "remoteProtocol", 1),
                     video=hasattr(gui, "remoteStreamControl"),
@@ -727,6 +727,7 @@ def serve(gui, sock, seen, instance=None, instances=None, primary=None):
                                                                    "listProfiles", "loadCurrentProfile", "getProfilesDir")))
     details["mirror"] = bool(primary and details["config"] and mirror_ready())
     activity = {}
+    offered = {}
     checked = 0
     while time.monotonic() - received < 100:
         state = STATES.get(gui.run.value, "unknown")
@@ -740,12 +741,13 @@ def serve(gui, sock, seen, instance=None, instances=None, primary=None):
             if instances is not None and folders(instance.parent) != instances:
                 return
             current = task_info(gui) if policy["activity"] else {}
-            changed = activity != current
-            activity = current
+            newer = macro_updates({primary: instance}) if primary else {}
+            changed = activity != current or offered != newer
+            activity, offered = current, newer
         if changed or result or policy != last_policy or stream != last_stream or previous != state:
             last_policy = policy
             last_stream = stream
-            frame = dict(state=state, policy=policy, live=True, stream=stream, details={**details, **activity}, **result)
+            frame = dict(state=state, policy=policy, live=True, stream=stream, details={**details, **activity}, **offered, **result)
             if previous is None and len(json.dumps(dict(frame, **info))) <= 1536:
                 frame.update(info)
             sock.send(json.dumps(frame))
@@ -863,20 +865,69 @@ def macro_open(instances):
     return False
 
 
+def macro_updates(profiles):
+    """What Launcher says about newer Macro versions, by the first 8 characters of each profile ID."""
+    try:
+        names = {instance.name: device[:8] for device, instance in profiles.items()}
+        root = next(iter(profiles.values())).parent
+        data = json.loads((root / "remote-updates.json").read_text(encoding="utf-8-sig"))
+        found = {"macroUpdates": {names[k]: str(v)[:16] for k, v in data["updates"].items() if k in names}}
+        last = data["last"]
+        if last.get("folder") in names:
+            found["macroUpdate"] = {"id": names[last["folder"]], "state": str(last["state"])[:8],
+                                    "version": str(last["version"])[:16]}
+        return found
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
+        return {}
+
+
+def closed_frame(profiles, **extra):
+    instance = next(iter(profiles.values()))
+    frame = dict(state="closed", details=metadata(), policy=access(instance), **extra)
+    full = dict(frame, **macro_updates(profiles))
+    # The server counts UTF-16 units, and escaping a computer name written in emoji would take six times the room.
+    text = json.dumps(full, ensure_ascii=False)
+    return text if len(text.encode("utf-16-le")) <= 3072 else json.dumps(frame, ensure_ascii=False)
+
+
+# An update Launcher was sent but hasn't reported yet: what it last reported, and when to stop waiting for more.
+unreported = None
+
+
+def update_busy(profiles):
+    global unreported
+    last = macro_updates(profiles).get("macroUpdate")
+    # Nothing to read isn't a report. The file can be briefly unreadable while Launcher replaces it.
+    if unreported and (last and last != unreported[0] or time.monotonic() > unreported[1]):
+        unreported = None
+    return bool(unreported) or (last or {}).get("state") == "updating"
+
+
 def launch_request(msg, profiles, seen):
+    global unreported
     instance = profiles.get(msg.get("profile"))
     now = time.time() * 1000
     if (not instance or not access(instance)["controls"] or
-            msg.get("action") not in ("launch", "update-launcher") or msg["request"] in seen or
+            msg.get("action") not in ("launch", "update-launcher", "update-macro") or msg["request"] in seen or
             not now < msg.get("expires", 0) <= now + 30000):
         return False, False
-    if macro_open(folders(instance.parent)):
+    if macro_open(folders(instance.parent)) or update_busy(profiles):
         return False, True
     seen.append(msg["request"])
     name = json.loads((instance / "instance.json").read_text(encoding="utf-8-sig")).get("name") or instance.name
     url = ("fuzzylauncher://update-launcher" if msg["action"] == "update-launcher"
-           else "fuzzylauncher://launch?instance=" + urllib.parse.quote(name, safe=""))
+           else "fuzzylauncher://update-macro?folder=" + urllib.parse.quote(instance.name, safe="")
+           if msg["action"] == "update-macro" else "fuzzylauncher://launch?instance=" + urllib.parse.quote(name, safe=""))
+    before = macro_updates(profiles).get("macroUpdate")
     open_launcher_link(url)
+    if msg["action"] == "update-macro":
+        # Launcher usually reports the update within a moment. If it's slower, other requests are told it's busy.
+        unreported = before, time.monotonic() + 30
+        for _ in range(20):
+            update_busy(profiles)
+            if not unreported:
+                break
+            time.sleep(0.1)
     return True, False
 
 
@@ -884,17 +935,16 @@ def idle_socket(sock, profiles, parent, instances, seen):
     import websocket
     instance = next(iter(profiles.values()))
     sock.settimeout(2)
-    last_policy = None
+    last_shown = None
     sent = 0
     received = time.monotonic()
     while alive(parent) and time.monotonic() - received < 100:
         if folders(instance.parent) != instances or macro_open(instances):
             return
-        policy = access(instance)
-        if last_policy != policy:
-            sock.send(json.dumps(dict(state="closed", details=metadata(), policy=policy,
-                                      **(computer_info(instance) if not sent else {}))))
-            last_policy = policy
+        shown = access(instance), macro_updates(profiles)
+        if last_shown != shown:
+            sock.send(closed_frame(profiles, **(computer_info(instance) if not sent else {})))
+            last_shown = shown
             sent = time.monotonic()
         elif time.monotonic() - sent >= 45:
             sock.send("ping")
@@ -912,9 +962,8 @@ def idle_socket(sock, profiles, parent, instances, seen):
         if "request" not in msg:
             continue
         ok, busy = launch_request(msg, profiles, seen)
-        sock.send(json.dumps(dict(state="closed", details=metadata(), policy=access(instance),
-                                  request=msg["request"], busy=busy, ok=ok)))
-        if ok:
+        sock.send(closed_frame(profiles, request=msg["request"], busy=busy, ok=ok))
+        if ok and msg["action"] != "update-macro":
             return
 
 

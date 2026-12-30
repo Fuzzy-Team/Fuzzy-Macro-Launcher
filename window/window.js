@@ -41,7 +41,7 @@ async function open(address) {
     win.on('closed', () => windows.delete(view))
     win.on('page-title-updated', event => event.preventDefault())
     const contents = win.webContents
-    contents.session.setPermissionRequestHandler((_, __, respond) => respond(false))
+    contents.session.setPermissionRequestHandler((_, permission, respond) => respond(permission === 'clipboard-sanitized-write'))
     contents.setWindowOpenHandler(() => ({ action: 'deny' }))
     for (const event of ['will-navigate', 'will-redirect']) {
       contents.on(event, (e, destination) => {

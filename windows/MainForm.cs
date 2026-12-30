@@ -19,6 +19,9 @@ namespace FuzzyMacroLauncher
     class MainForm : Form
     {
         Process remoteMonitor;
+        // The last macro update asked for from the Remote dashboard: folder, state (updating, updated or failed) and
+        // version. null when there's none.
+        Dictionary<string, string> remoteUpdate;
         readonly Launcher launcher = new Launcher();
         List<Instance> instances = new List<Instance>();
         List<Release> releases;
@@ -44,6 +47,8 @@ namespace FuzzyMacroLauncher
         // Right-click an instance, or the more button, for the rest of what it can do.
         readonly ContextMenuStrip instanceMenu = Theme.Menu();
         readonly ToolStripMenuItem deleteItem = new ToolStripMenuItem();
+        // Whether the instance's macro starts at sign-in, so it is checked from Windows each time the menu opens.
+        readonly ToolStripMenuItem keepRunningItem = new ToolStripMenuItem();
         readonly ToolTip tips = new ToolTip();
         // Offered when a newer launcher is out. Once its update is in, closing doesn't ask.
         readonly FlatButton launcherButton;
@@ -215,6 +220,10 @@ namespace FuzzyMacroLauncher
             AddMenuItem("Health Check…", HealthCheck, false);
             AddMenuItem("Run History…", RunHistory, false);
             AddMenuItem("Schedule…", ScheduleInstance, false);
+            instanceMenu.ShowCheckMargin = true;
+            keepRunningItem.Text = "Keep Running";
+            keepRunningItem.Click += (s, e) => KeepRunning();
+            instanceMenu.Items.Add(keepRunningItem);
 
             AddMenuItem("Copy Start Link", CopyStartLink, false);
             instanceMenu.Items.Add(new ToolStripSeparator());
@@ -237,11 +246,15 @@ namespace FuzzyMacroLauncher
                 if (!ready) { e.Cancel = true; return; }
                 // An instance for a copy the user already had only forgets it; the files stay.
                 deleteItem.Text = Selected.ExternalPath != null ? "Remove…" : "Delete…";
+                bool? scheduled = launcher.KeepsRunning(Selected);
+                keepRunningItem.Checked = scheduled == true;
+                keepRunningItem.Text = scheduled.HasValue ? "Keep Running" : "Keep Running (unavailable)";
                 var previous = launcher.PreviousVersionOf(Selected);
                 goBackItem.Visible = previous != null;
                 if (previous != null) goBackItem.Text = "Go Back to " + previous + "…";
                 foreach (ToolStripItem item in instanceMenu.Items)
                     if (item is ToolStripMenuItem) item.Enabled = !(item.Tag is bool) || !SelectedRuns;
+                keepRunningItem.Enabled = scheduled.HasValue;
             };
             // A click on an instance shows it, even the one already selected.
             list.MouseDown += (s, e) =>
@@ -402,6 +415,7 @@ namespace FuzzyMacroLauncher
                 MeasureUsage();
                 if (running != null && recoveredBirth != 0 && UsageMeter.Birth(running.Id) != recoveredBirth) MacroEnded(running);
                 RunSchedules();
+                ShareUpdates();
                 if ((DateTime.UtcNow - updatesCheckedAt).TotalHours > 6)
                 {
                     updatesCheckedAt = DateTime.UtcNow;
@@ -1498,6 +1512,64 @@ namespace FuzzyMacroLauncher
             thread.Start();
         }
 
+        // fuzzylauncher://update-macro?folder=, from the Remote dashboard. It installs the instance's newest version
+        // without asking and leaves the macro closed. The dashboard shows how it went.
+        void UpdateMacroFromLink(string folder)
+        {
+            var instance = InstanceIn(folder);
+            // A second request while one is installing leaves the first one's progress alone.
+            if (instance == null || (remoteUpdate != null && remoteUpdate["state"] == "updating")) return;
+            if (running != null || busy)
+            {
+                SetRemoteUpdate(folder, "failed", "");
+                SetStatus("“" + instance.Name + "” can update once Macro is closed.");
+                return;
+            }
+            // A restart that was waiting after a crash would open the macro again.
+            restartToken++;
+            var offered = UpdateFor(instance);
+            SetRemoteUpdate(folder, "updating", offered != null ? offered.Tag : "");
+            List<Release> found = null;
+            string updated = null, failed = null;
+            Work(report =>
+            {
+                report(-1, "Checking for updates");
+                try
+                {
+                    found = launcher.Releases();
+                    var release = NewerRelease(found, instance);
+                    if (release != null) launcher.InstallRelease(release.Tag, instance, report);
+                    updated = release != null ? release.Tag : instance.Version;
+                    if (updated == null) failed = "Something went wrong.";
+                }
+                catch (Exception e) { failed = e.Message; }
+            }, ok =>
+            {
+                if (found != null && found.Count > 0) releases = found;
+                SetRemoteUpdate(folder, updated != null ? "updated" : "failed", updated ?? "");
+                if (updated != null) SetStatus("“" + instance.Name + "” is on " + updated + ".");
+                else Notify("“" + instance.Name + "” couldn't update", failed);
+            });
+        }
+
+        void SetRemoteUpdate(string folder, string state, string version)
+        {
+            remoteUpdate = new Dictionary<string, string> { { "folder", folder }, { "state", state }, { "version", version } };
+        }
+
+        // Tells the Remote bridge which instances have a newer version and how the last update from the dashboard went.
+        void ShareUpdates()
+        {
+            if (running != null) remoteUpdate = null;
+            var updates = new Dictionary<string, string>();
+            foreach (var instance in instances)
+            {
+                var update = UpdateFor(instance);
+                if (update != null) updates[instance.Folder] = update.Tag;
+            }
+            launcher.ShareUpdates(updates, remoteUpdate ?? new Dictionary<string, string>());
+        }
+
         void UpdateLauncher(bool confirm = true)
         {
             var update = launcherUpdate;
@@ -2116,6 +2188,27 @@ namespace FuzzyMacroLauncher
             Reload(null);
         }
 
+        // A scheduled task starts the macro when this user signs in, until this is turned off again.
+        void KeepRunning()
+        {
+            var instance = Selected;
+            bool on = keepRunningItem.Checked;
+            if (on)
+            {
+                if (Dialogs.Choose(this, "Stop Keeping “" + instance.Name + "” Running?",
+                    "Fuzzy Macro no longer starts when you sign in. The copy the scheduled task started closes now.", "Stop Keeping It Running", "Cancel") != 0) return;
+            }
+            else if (Dialogs.Choose(this, "Keep “" + instance.Name + "” Running?",
+                "Fuzzy Macro starts when you sign in. Windows can't yet tell a crash from a normal close, so a macro that stops with an error "
+                + "isn't started again.\n\nThe copy it starts closes any Fuzzy Macro that is already running at that moment.\n\n"
+                + "Turn this off again to stop it.", "Keep It Running", "Cancel") != 0) return;
+            try { launcher.SetKeepsRunning(instance, !on); }
+            catch (LauncherException e)
+            {
+                MessageBox.Show(this, e.Message, on ? "Couldn't turn Keep Running off" : "Couldn't turn Keep Running on", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
         #endregion
 
         #region Running without the window
@@ -2321,9 +2414,11 @@ namespace FuzzyMacroLauncher
                 {
                     try {
                         remoteMonitor = Process.Start(new ProcessStartInfo(python,
-                            "-I \"" + Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "remote", "fuzzy_remote.py") + "\" \"" + Path.Combine(launcher.Root, "instances") + "\" --monitor " + Process.GetCurrentProcess().Id)
+                            "-I \"" + Path.Combine(launcher.RemoteFolder(), "fuzzy_remote.py") + "\" \"" + Path.Combine(launcher.Root, "instances") + "\" --monitor " + Process.GetCurrentProcess().Id)
                             { UseShellExecute = false, CreateNoWindow = true });
                     } catch (Win32Exception) {}
+                    catch (IOException) {}
+                    catch (UnauthorizedAccessException) {}
                 }
             }
 
@@ -2526,6 +2621,15 @@ namespace FuzzyMacroLauncher
             if (action == "update-launcher")
             {
                 UpdateLauncherFromLink();
+                return;
+            }
+            if (action == "update-macro")
+            {
+                foreach (var entry in url.Query.TrimStart('?').Split('&'))
+                {
+                    var parts = entry.Split(new[] { '=' }, 2);
+                    if (parts.Length == 2 && Uri.UnescapeDataString(parts[0]) == "folder") UpdateMacroFromLink(Uri.UnescapeDataString(parts[1]));
+                }
                 return;
             }
             if (action != "launch" && action != "start") return;

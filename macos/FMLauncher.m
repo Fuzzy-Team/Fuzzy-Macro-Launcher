@@ -13,7 +13,7 @@ static NSString *const LauncherLatestPage = @"https://github.com/Fuzzy-Team/Fuzz
 static NSString *const LauncherDownloadURL = @"https://github.com/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/download";
 static NSString *const LauncherReleaseAPI = @"https://api.github.com/repos/Fuzzy-Team/Fuzzy-Macro-Launcher/releases/tags/";
 
-static NSError *FMError(NSString *message) {
+NSError *FMError(NSString *message) {
     return [NSError errorWithDomain:@"FuzzyMacroLauncher" code:1 userInfo:@{NSLocalizedDescriptionKey: message}];
 }
 
@@ -56,6 +56,17 @@ static NSMutableURLRequest *FMRequest(NSURL *url) {
     return request;
 }
 
+// What a refused request says. GitHub answers 403 or 429 once an internet connection has used up its requests.
+static NSError *FMStatusError(NSURLResponse *response, NSString *format) {
+    NSHTTPURLResponse *http = (NSHTTPURLResponse *)response;
+    NSInteger status = http.statusCode;
+    NSDictionary *headers = http.allHeaderFields;
+    if (status == 429 || (status == 403 && ([headers[@"X-RateLimit-Remaining"] isEqual:@"0"] || headers[@"Retry-After"]))) {
+        return FMError(@"GitHub is limiting requests from your internet connection. Wait up to an hour, then try again. A VPN or shared network can cause this.");
+    }
+    return FMError([NSString stringWithFormat:format, (long)status]);
+}
+
 static NSData *FMGet(NSString *url, NSError **error) {
     __block NSData *result = nil;
     __block NSError *failure = nil;
@@ -64,7 +75,7 @@ static NSData *FMGet(NSString *url, NSError **error) {
                                      completionHandler:^(NSData *data, NSURLResponse *response, NSError *e) {
         NSInteger status = [(NSHTTPURLResponse *)response statusCode];
         if (e) failure = e;
-        else if (status != 200) failure = FMError([NSString stringWithFormat:@"The server answered with error %ld.", (long)status]);
+        else if (status != 200) failure = FMStatusError(response, @"The server answered with error %ld.");
         else result = data;
         dispatch_semaphore_signal(done);
     }] resume];
@@ -83,7 +94,7 @@ static NSURL *FMFinalURL(NSString *url, NSError **error) {
     [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *e) {
         NSInteger status = [(NSHTTPURLResponse *)response statusCode];
         if (e) failure = e;
-        else if (status != 200) failure = FMError([NSString stringWithFormat:@"The server answered with error %ld.", (long)status]);
+        else if (status != 200) failure = FMStatusError(response, @"The server answered with error %ld.");
         else result = response.URL;
         dispatch_semaphore_signal(done);
     }] resume];
@@ -112,7 +123,7 @@ static NSData *FMGetCached(NSString *url, NSString *cachePath, NSError **error) 
         else if (status == 200) {
             result = data;
             fresh = ((NSHTTPURLResponse *)response).allHeaderFields[@"ETag"];
-        } else failure = FMError([NSString stringWithFormat:@"The server answered with error %ld.", (long)status]);
+        } else failure = FMStatusError(response, @"The server answered with error %ld.");
         dispatch_semaphore_signal(done);
     }] resume];
     dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
@@ -142,7 +153,7 @@ static NSData *FMGetCached(NSString *url, NSString *cachePath, NSError **error) 
 - (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)task didFinishDownloadingToURL:(NSURL *)location {
     NSInteger status = [(NSHTTPURLResponse *)task.response statusCode];
     if (status != 200) {
-        self.error = FMError([NSString stringWithFormat:@"The download failed with error %ld.", (long)status]);
+        self.error = FMStatusError(task.response, @"The download failed with error %ld.");
         return;
     }
     NSError *error = nil;
@@ -356,10 +367,14 @@ static void FMMoveCommitNote(NSString *folder, NSString *macro, NSString *marker
     return [list isKindOfClass:[NSArray class]] ? list : @[];
 }
 
-- (void)beginRun:(NSString *)reason {
+- (void)beginRun:(NSString *)reason agentBirth:(unsigned long long)birth {
     NSMutableArray *runs = [[self runs] mutableCopy];
-    [runs addObject:@{@"start": @((long long)[[NSDate date] timeIntervalSince1970]), @"version": self.version ?: @"",
-                      @"reason": reason ?: @"you"}];
+    NSDictionary *last = runs.lastObject;
+    if (birth && !last[@"end"] && [last[@"agentBirth"] isEqual:@(birth)]) return;
+    NSNumber *start = birth ? @(birth / 1000000ULL) : @((long long)[NSDate date].timeIntervalSince1970);
+    NSMutableDictionary *run = [@{@"start": start, @"version": self.version ?: @"", @"reason": reason ?: @"you"} mutableCopy];
+    if (birth) run[@"agentBirth"] = @(birth);
+    [runs addObject:run];
     if (runs.count > 50) [runs removeObjectsInRange:NSMakeRange(0, runs.count - 50)];
     FMWriteJSON(runs, [self historyPath]);
 }
@@ -386,7 +401,9 @@ static void FMMoveCommitNote(NSString *folder, NSString *macro, NSString *marker
 
 #pragma mark - Launcher
 
-@implementation FMLauncher
+@implementation FMLauncher {
+    FMKeepAlive *_keepAlive;
+}
 
 - (instancetype)init {
     if ((self = [super init])) {
@@ -632,7 +649,14 @@ static void FMSearch(NSString *root, int depth, NSMutableArray *found, NSMutable
 }
 
 - (BOOL)trashInstance:(FMInstance *)instance error:(NSError **)error {
+    // An instance for a copy the user already had keeps its folder, so its job would go on starting it.
+    if ([self.keepAlive isOnForFolder:instance.folder] && ![self.keepAlive turnOffForFolder:instance.folder error:error]) return NO;
     return [[NSFileManager defaultManager] trashItemAtURL:[NSURL fileURLWithPath:instance.path] resultingItemURL:nil error:error];
+}
+
+- (FMKeepAlive *)keepAlive {
+    if (!_keepAlive) _keepAlive = [[FMKeepAlive alloc] initWithHome:NSHomeDirectory() launchctl:@"/bin/launchctl"];
+    return _keepAlive;
 }
 
 - (NSMutableDictionary *)settings {
@@ -1147,10 +1171,12 @@ static NSArray<NSString *> *FMProfileNames(NSString *root) {
         add(permission.name, permission.granted || !permission.required, permission.granted ? @"Allowed" : @"Not allowed. Open Setup to allow it.");
     }
 
-    BOOL blocked = FMChromeBlocked();
-    add(@"Google Chrome access", !blocked, blocked ? @"macOS blocks the launcher from Chrome's files. In System Settings, Privacy & Security, "
-                                                    "Files & Folders, turn on Google Chrome under Fuzzy Macro Launcher."
-                                                  : @"Allowed");
+    if (FMChromeInstalled()) {
+        BOOL blocked = FMChromeBlocked();
+        add(@"Google Chrome access", !blocked, blocked ? @"macOS blocks the launcher from Chrome's files. In System Settings, Privacy & Security, "
+                                                        "Files & Folders, turn on Google Chrome under Fuzzy Macro Launcher."
+                                                      : @"Allowed");
+    }
 
     NSString *home = NSHomeDirectory();
     BOOL roblox = [fm fileExistsAtPath:@"/Applications/Roblox.app"] || [fm fileExistsAtPath:[home stringByAppendingPathComponent:@"Applications/Roblox.app"]];
@@ -1247,7 +1273,7 @@ NSArray<NSString *> *FMRunLines(NSDictionary *run, BOOL runningNow) {
     else if (runningNow) [head addObject:FMDuration(-start.timeIntervalSinceNow)];
     if ([run[@"version"] length]) [head addObject:run[@"version"]];
     NSDictionary *started = @{@"schedule": @"Started by the schedule", @"restart": @"Started again after an error",
-                              @"link": @"Started from a link"};
+                              @"link": @"Started from a link", @"keepRunning": @"Started by Keep Running"};
     NSDictionary *ended = @{@"closed": @"Closed", @"schedule": @"Closed on schedule", @"error": @"Stopped with an error",
                             @"exited": @"Ended on its own"};
     NSString *how = ended[result] ?: runningNow ? @"Running now" : @"The launcher closed while it ran";
