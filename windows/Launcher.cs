@@ -710,7 +710,8 @@ namespace FuzzyMacroLauncher
         }
 
         // Whether the launcher opens when Windows starts. Older launchers that ran as administrator used
-        // Task Scheduler instead of HKCU Run, and a task they made still counts.
+        // Task Scheduler instead of HKCU Run. Their task starts this one as administrator too, so turning it on,
+        // which every start does while it's on, replaces the task. Only an administrator may delete it.
         public bool OpensAtLogin
         {
             get
@@ -725,7 +726,7 @@ namespace FuzzyMacroLauncher
             {
                 if (value)
                 {
-                    if (HasStartupTask()) return;
+                    if (HasStartupTask() && !DeleteStartupTask()) return;
                     SetRunValue(true);
                 }
                 else
