@@ -1415,6 +1415,15 @@ namespace FuzzyMacroLauncher
 
         #region Health check
 
+        // The apps that run Roblox, by Flatpak and by the command their other packages install. Sober only comes as a
+        // Flatpak, and only Cordial has ARM packages.
+        static readonly (string Name, string Flatpak, string Command)[] RobloxApps =
+        {
+            ("Sober", "org.vinegarhq.Sober", null),
+            ("Cordial", "io.github.luohoa97.Cordial", "cordial"),
+            ("Nightcap", "io.github.CoderDayton.nightcap", "mocktail"),
+        };
+
         // What's working and what isn't, for the instance. This runs tools, so call it off the UI thread.
         public List<Check> HealthCheck(Instance instance)
         {
@@ -1451,10 +1460,7 @@ namespace FuzzyMacroLauncher
                 });
             }
 
-            // Either app runs Roblox. Sober only comes as a Flatpak, and has no ARM version.
-            var roblox = new List<string>();
-            if (Output("flatpak", "info", "org.vinegarhq.Sober") != null) roblox.Add("Sober");
-            if (OnPath("cordial") || Output("flatpak", "info", "io.github.luohoa97.Cordial") != null) roblox.Add("Cordial");
+            var roblox = RobloxApps.Where(app => app.Command != null && OnPath(app.Command) || Output("flatpak", "info", app.Flatpak) != null).Select(app => app.Name).ToList();
             checks.Add(new Check
             {
                 Name = "Roblox",

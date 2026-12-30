@@ -29,7 +29,7 @@ Get the latest installer from the [releases page](https://github.com/Fuzzy-Team/
 
 The Flatpak, AppImage and `.tar.gz` update themselves. For the others, the launcher tells you when a new version is out, and you install it the same way.
 
-It works on X11 and Wayland. The first Launch offers to set up keyboard and mouse control, which needs your password. Roblox runs through [Sober](https://sober.vinegarhq.org) on Intel and AMD. Sober has no ARM version, so on ARM use [Cordial](https://github.com/luohoa97/cordial), which also runs on Intel and AMD. We haven't tested the macro with Cordial or on ARM yet. If you have both, the macro uses the one you opened last, or Sober if it can't tell. The Flatpak runs the launcher outside Flatpak's sandbox, because the macro has to press keys and open Roblox.
+It works on X11 and Wayland. The first Launch offers to set up keyboard and mouse control, which needs your password. Roblox runs through [Sober](https://sober.vinegarhq.org) on Intel and AMD. Sober has no ARM version, so on ARM use [Cordial](https://github.com/luohoa97/cordial), which also runs on Intel and AMD. If Sober doesn't work for you on Intel or AMD, you can also try [Nightcap](https://github.com/CoderDayton/nightcap). We haven't tested the macro with Cordial, with Nightcap or on ARM yet. If you have more than one, the macro uses the one you opened last. If it can't tell, it picks Sober, then Cordial, then Nightcap. The Flatpak runs the launcher outside Flatpak's sandbox, because the macro has to press keys and open Roblox.
 
 The releases also have `-macOS.zip` and `-Windows.zip` copies of the app. The launcher uses them to update itself.
 
