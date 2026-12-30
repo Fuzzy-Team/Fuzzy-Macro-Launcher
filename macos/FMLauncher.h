@@ -30,6 +30,20 @@ NSError *FMError(NSString *message);
 - (NSString *)commit;
 // Writes the name, folder and update channel to instance.json.
 - (void)save;
+// Whether the version has the Testing Library, which picks the channel and tests inside the macro.
+@property (readonly) BOOL hasLibrary;
+// Whether the macro's own updater manages the files. It keeps snapshots, so the launcher's installs stay out of its way.
+@property (readonly) BOOL managed;
+// Whether that updater has recorded anything yet. Until it has, there is nothing of its own to go back to.
+@property (readonly) BOOL hasUpdateRecord;
+// The script that turns tests off and restores, or its copy outside the files updates replace. nil when there's neither.
+@property (readonly) NSString *recoverScript;
+// The channel in the updater's record: stable, beta or nightly. nil when it hasn't one.
+@property (readonly) NSString *channel;
+// The revision codes of the tests that are on, like RED-AI-4.
+@property (readonly) NSArray<NSString *> *enabledTests;
+// The build in the updater's record, with commit, version and channel where they're known.
+@property (readonly) NSDictionary<NSString *, NSString *> *build;
 // Each time the macro runs, oldest first, from history.json in the instance's folder. A run has start and end
 // as seconds since 1970, the version, why it started (you, schedule, restart, link, keepRunning) and how it ended (closed,
 // schedule, error, exited). A run without an end is running now, or the launcher closed while it ran.
@@ -126,6 +140,10 @@ NSError *FMError(NSString *message);
 // Puts the kept version back, keeping the current one in its place. The user's profiles and patterns stay.
 - (BOOL)goBack:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error;
 
+// Runs the macro's recovery script with action "disable" (turn all tests off) or "restore" (the last working
+// version). It works when the macro can't open. The macro has to be closed.
+- (BOOL)recover:(FMInstance *)instance action:(NSString *)action progress:(FMProgress)progress error:(NSError **)error;
+
 // A zip of the instance's whole Fuzzy Macro folder, profiles and patterns included. Restoring one makes a
 // new instance from it. These run tools, so call them off the main thread.
 - (BOOL)backUp:(FMInstance *)instance to:(NSString *)zipPath error:(NSError **)error;
@@ -150,8 +168,10 @@ NSError *FMError(NSString *message);
 // Moves the profile to the Trash and stops sharing it from this instance.
 - (BOOL)deleteProfile:(NSString *)name from:(FMInstance *)instance error:(NSError **)error;
 // Carries each shared profile's newest files to the instances that receive it, leaving out the instance in
-// skipFolder, which is running. Returns how many profiles changed.
-- (NSUInteger)syncProfilesSkipping:(NSString *)skipFolder;
+// skipFolder, which is running. Returns how many profiles changed. An instance with the Testing Library only
+// shares with ones on the same build, since another build can save profiles differently. heldBack is set to
+// whether that kept any apart.
+- (NSUInteger)syncProfilesSkipping:(NSString *)skipFolder heldBack:(BOOL *)heldBack;
 
 // What's working and what isn't, for the instance: dictionaries with name, ok and detail. This runs tools,
 // so call it off the main thread.

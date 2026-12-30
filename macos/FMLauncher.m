@@ -309,6 +309,10 @@ static void FMMoveCommitNote(NSString *folder, NSString *macro, NSString *marker
     [fm removeItemAtPath:note error:nil];
 }
 
+@interface FMInstance ()
+- (NSDictionary *)updateState;
+@end
+
 @implementation FMInstance {
     NSString *_root;
 }
@@ -345,6 +349,59 @@ static void FMMoveCommitNote(NSString *folder, NSString *macro, NSString *marker
 - (NSString *)commit {
     FMMoveCommitNote(self.path, self.macroPath, FMCommitMarker(self.macroPath));
     return FMReadCommit(FMCommitMarker(self.macroPath));
+}
+
+- (NSString *)updatesPath { return [self.macroPath stringByAppendingPathComponent:@"src/data/user/updates"]; }
+
+- (BOOL)hasLibrary {
+    return [[NSFileManager defaultManager] fileExistsAtPath:[self.macroPath stringByAppendingPathComponent:@"src/modules/misc/testing_library.py"]];
+}
+
+- (BOOL)managed {
+    return self.hasLibrary || [[NSFileManager defaultManager] fileExistsAtPath:[[self updatesPath] stringByAppendingPathComponent:@"recover.py"]];
+}
+
+- (BOOL)hasUpdateRecord {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    return [fm fileExistsAtPath:[[self updatesPath] stringByAppendingPathComponent:@"state.json"]]
+        || [fm fileExistsAtPath:[[self updatesPath] stringByAppendingPathComponent:@"recover.py"]];
+}
+
+- (NSString *)recoverScript {
+    for (NSString *path in @[[self.macroPath stringByAppendingPathComponent:@"src/recover.py"],
+                             [[self updatesPath] stringByAppendingPathComponent:@"recover.py"]]) {
+        if ([[NSFileManager defaultManager] fileExistsAtPath:path]) return path;
+    }
+    return nil;
+}
+
+// The updater's record, or nil when it's missing or damaged.
+- (NSDictionary *)updateState {
+    NSDictionary *state = FMReadJSON([[self updatesPath] stringByAppendingPathComponent:@"state.json"]);
+    return [state isKindOfClass:[NSDictionary class]] ? state : nil;
+}
+
+- (NSString *)channel {
+    NSString *channel = [self updateState][@"channel"];
+    return [@[@"stable", @"beta", @"nightly"] containsObject:channel ?: @""] ? channel : nil;
+}
+
+- (NSArray<NSString *> *)enabledTests {
+    NSArray *codes = [self updateState][@"enabled"];
+    if (![codes isKindOfClass:[NSArray class]]) return @[];
+    return [codes filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(id code, NSDictionary *bindings) {
+        return [code isKindOfClass:[NSString class]] && [code length];
+    }]];
+}
+
+- (NSDictionary<NSString *, NSString *> *)build {
+    NSDictionary *saved = [self updateState][@"build"];
+    NSMutableDictionary *build = [NSMutableDictionary dictionary];
+    if (![saved isKindOfClass:[NSDictionary class]]) return build;
+    for (NSString *key in @[@"commit", @"version", @"channel"]) {
+        if ([saved[key] isKindOfClass:[NSString class]] && [saved[key] length]) build[key] = saved[key];
+    }
+    return build;
 }
 
 - (void)save {
@@ -758,6 +815,74 @@ static NSString *FMLoginAgentPath(void) {
     [agent writeToFile:path atomically:YES];
 }
 
+#pragma mark Testing Library
+
+// The exact channel, build and tests, for a support message.
+static NSString *FMSelection(FMInstance *instance) {
+    if (!instance.hasUpdateRecord) return @"Nothing chosen yet.";
+    if (![instance updateState]) return @"The record of the channel and tests is missing or damaged.";
+    NSDictionary *build = instance.build;
+    NSArray *tests = instance.enabledTests;
+    return [NSString stringWithFormat:@"Channel: %@. Build: %@, %@, commit %@. Tests on: %@.", instance.channel ?: @"unknown",
+            build[@"version"] ?: @"unknown version", build[@"channel"] ?: @"unknown channel", build[@"commit"] ?: @"unknown",
+            tests.count ? [tests componentsJoinedByString:@", "] : @"none"];
+}
+
+// Why the launcher may not replace a managed instance's files, or nil when it may. Putting the same files back, or
+// undoing the update that brought the Testing Library, is fine until the macro's updater has a record of its own.
+static NSError *FMManagedProblem(FMInstance *instance, BOOL restoring) {
+    if (!instance.managed || (restoring && !instance.hasUpdateRecord)) return nil;
+    return FMError([NSString stringWithFormat:@"“%@” gets its versions from Updates & Support inside Fuzzy Macro. "
+                    "If it can't open, use Restore Last Working Version in the More menu.", instance.name]);
+}
+
+- (BOOL)recover:(FMInstance *)instance action:(NSString *)action progress:(FMProgress)progress error:(NSError **)error {
+    NSString *script = instance.recoverScript;
+    if (!script) {
+        if (error) *error = FMError(@"This instance's recovery script is missing.");
+        return NO;
+    }
+    // Its job could start the macro while the files change.
+    if ([self.keepAlive isOnForFolder:instance.folder]) {
+        if (error) *error = FMError([NSString stringWithFormat:@"Turn off Keep Running for “%@” first.", instance.name]);
+        return NO;
+    }
+    NSString *python = [self.environmentPath stringByAppendingPathComponent:@"bin/python"];
+    if (![[NSFileManager defaultManager] isExecutableFileAtPath:python]) {
+        if (error) *error = FMError(@"The Python environment in your home folder (fuzzy-macro-env) is missing or doesn't work. "
+                                     "Choose Repair, then Repair Environment, and try again.");
+        return NO;
+    }
+    progress(-1, [action isEqualToString:@"disable"] ? @"Turning off all tests" : @"Restoring the last working version");
+    NSTask *task = [NSTask new];
+    task.launchPath = python;
+    task.arguments = @[@"-s", script, action];
+    task.currentDirectoryPath = [instance.macroPath stringByAppendingPathComponent:@"src"];
+    NSMutableDictionary *environment = [[NSProcessInfo processInfo].environment mutableCopy];
+    environment[@"PYTHONIOENCODING"] = @"utf-8";
+    task.environment = environment;
+    NSPipe *pipe = [NSPipe pipe];
+    task.standardOutput = pipe;
+    task.standardError = pipe;
+    // Nobody is there to answer a question.
+    task.standardInput = [NSFileHandle fileHandleWithNullDevice];
+    @try {
+        [task launch];
+    } @catch (NSException *exception) {
+        if (error) *error = FMError(exception.reason);
+        return NO;
+    }
+    NSData *data = [pipe.fileHandleForReading readDataToEndOfFile];
+    [task waitUntilExit];
+    if (task.terminationStatus == 0) return YES;
+    NSString *output = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
+                        stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    // The end of a long error says what went wrong.
+    if (output.length > 1500) output = [@"…" stringByAppendingString:[output substringFromIndex:output.length - 1500]];
+    if (error) *error = FMError(output.length ? output : [NSString stringWithFormat:@"Recovery stopped with code %d.", task.terminationStatus]);
+    return NO;
+}
+
 #pragma mark Debug export
 
 // The name of the profile the macro uses now.
@@ -824,6 +949,12 @@ static NSString *FMScrubSettings(NSString *text) {
                       (unsigned long)[NSProcessInfo processInfo].activeProcessorCount, [NSProcessInfo processInfo].physicalMemory / 1e9,
                       pythonVersion.length ? pythonVersion : @"missing", instance.version ?: @"files missing",
                       [NSBundle mainBundle].infoDictionary[@"CFBundleShortVersionString"] ?: @"unknown", instance.name];
+    if (instance.managed) {
+        info = [info stringByAppendingFormat:@"update_channel=%@\nbuild_version=%@\nbuild_channel=%@\nbuild_commit=%@\nenabled_tests=%@\n",
+                instance.channel ?: @"unknown", instance.build[@"version"] ?: @"unknown", instance.build[@"channel"] ?: @"unknown",
+                instance.build[@"commit"] ?: @"unknown",
+                [instance updateState] ? [instance.enabledTests componentsJoinedByString:@","] : @"unknown"];
+    }
     [info writeToFile:[folder stringByAppendingPathComponent:@"system_info.txt"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
     if (usage.length) [usage writeToFile:[folder stringByAppendingPathComponent:@"usage.csv"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
 
@@ -902,6 +1033,7 @@ static BOOL FMSnapshot(FMInstance *instance, NSString *folder) {
 }
 
 - (NSString *)previousVersionOf:(FMInstance *)instance {
+    if (FMManagedProblem(instance, YES)) return nil;
     NSString *previous = FMPreviousPath(instance);
     NSString *version = [[NSString stringWithContentsOfFile:[previous stringByAppendingPathComponent:@"macro/src/webapp/version.txt"]
                                                    encoding:NSUTF8StringEncoding error:nil]
@@ -916,6 +1048,11 @@ static BOOL FMSnapshot(FMInstance *instance, NSString *folder) {
 }
 
 - (BOOL)goBack:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error {
+    NSError *problem = FMManagedProblem(instance, YES);
+    if (problem) {
+        if (error) *error = problem;
+        return NO;
+    }
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *previous = FMPreviousPath(instance), *current = [previous stringByAppendingString:@".new"];
     progress(-1, @"Keeping the current version");
@@ -1095,7 +1232,17 @@ static NSArray<NSString *> *FMProfileNames(NSString *root) {
 // For each shared profile, the newest copy of each of its files among the instances that send it goes to
 // the ones that receive it. A file is only replaced by a newer one, and nothing is deleted. Returns how many
 // profiles changed.
-- (NSUInteger)syncProfilesSkipping:(NSString *)skipFolder {
+// Whether two instances can share profiles. Between versions without the Testing Library, always.
+static BOOL FMSharesProfiles(FMInstance *a, FMInstance *b) {
+    if (!a.managed && !b.managed) return YES;
+    if (![a.version ?: @"" isEqualToString:b.version ?: @""]) return NO;
+    // One record can hold the whole commit and another its start.
+    NSString *one = (a.build[@"commit"] ?: a.commit).lowercaseString, *two = (b.build[@"commit"] ?: b.commit).lowercaseString;
+    return !one || !two || [one hasPrefix:two] || [two hasPrefix:one];
+}
+
+- (NSUInteger)syncProfilesSkipping:(NSString *)skipFolder heldBack:(BOOL *)heldBack {
+  __block BOOL apart = NO;
   @synchronized (self) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSDictionary *links = [self settings][@"profileLinks"];
@@ -1108,19 +1255,32 @@ static NSArray<NSString *> *FMProfileNames(NSString *root) {
     for (NSString *name in links) {
         NSDictionary *modes = links[name];
         if (![modes isKindOfClass:[NSDictionary class]]) continue;
-        NSMutableDictionary<NSString *, NSDictionary *> *newest = [NSMutableDictionary dictionary];
+        // Each sender's files and their dates.
+        NSMutableDictionary<NSString *, NSDictionary<NSString *, NSDictionary *> *> *sent = [NSMutableDictionary dictionary];
         for (NSString *folder in modes) {
             if (!byFolder[folder] || [modes[folder] isEqual:@"receive"]) continue;
+            NSMutableDictionary *files = [NSMutableDictionary dictionary];
             NSString *root = [FMProfilesPath(byFolder[folder]) stringByAppendingPathComponent:name];
             for (NSString *relative in FMListFiles(root)) {
                 NSDate *date = [fm attributesOfItemAtPath:[root stringByAppendingPathComponent:relative] error:nil][NSFileModificationDate];
-                NSDictionary *best = newest[relative];
-                if (date && (!best || [date compare:best[@"date"]] == NSOrderedDescending)) newest[relative] = @{@"date": date, @"root": root};
+                if (date) files[relative] = @{@"date": date, @"root": root};
             }
+            sent[folder] = files;
         }
         for (NSString *folder in modes) {
             if (!byFolder[folder] || [modes[folder] isEqual:@"send"] || [folder isEqualToString:skipFolder]) continue;
             NSString *root = [FMProfilesPath(byFolder[folder]) stringByAppendingPathComponent:name];
+            NSMutableDictionary<NSString *, NSDictionary *> *newest = [NSMutableDictionary dictionary];
+            for (NSString *sender in sent) {
+                if (!FMSharesProfiles(byFolder[sender], byFolder[folder])) {
+                    apart = YES;
+                    continue;
+                }
+                [sent[sender] enumerateKeysAndObjectsUsingBlock:^(NSString *relative, NSDictionary *file, BOOL *stop) {
+                    NSDictionary *best = newest[relative];
+                    if (!best || [file[@"date"] compare:best[@"date"]] == NSOrderedDescending) newest[relative] = file;
+                }];
+            }
             [newest enumerateKeysAndObjectsUsingBlock:^(NSString *relative, NSDictionary *best, BOOL *stop) {
                 if ([best[@"root"] isEqualToString:root]) return;
                 NSString *target = [root stringByAppendingPathComponent:relative];
@@ -1139,6 +1299,7 @@ static NSArray<NSString *> *FMProfileNames(NSString *root) {
             }];
         }
     }
+    if (heldBack) *heldBack = apart;
     return changed.count;
   }
 }
@@ -1153,7 +1314,9 @@ static NSArray<NSString *> *FMProfileNames(NSString *root) {
     };
     NSString *version = instance.version;
     add(@"Fuzzy Macro files", version != nil, version ? [@"Version " stringByAppendingString:version]
+                                                      : instance.managed ? @"The files are missing. Restore Last Working Version puts them back."
                                                       : @"The files are missing. Change Version or Repair Install puts them back.");
+    if (instance.managed) add(@"Channel and tests", !instance.hasUpdateRecord || [instance updateState], FMSelection(instance));
     add(@"This Mac", self.platform != nil, self.platform ? @"Fuzzy Macro can run here." : self.unsupportedReason);
     NSDictionary *warning = [self warningForVersion:version];
     if (warning) add(warning[@"name"], NO, warning[@"health"]);
@@ -1288,7 +1451,7 @@ NSArray<NSString *> *FMRunLines(NSDictionary *run, BOOL runningNow) {
                       (long)os.patchVersion, self.platform ?: @"not supported"]];
     NSString *commit = instance.commit;
     [lines addObject:[NSString stringWithFormat:@"Fuzzy Macro %@%@%@%@", instance.version ?: @"not installed",
-                      instance.beta ? @", betas on" : @"", commit ? [@", from commit " stringByAppendingString:[commit substringToIndex:MIN(7, commit.length)]] : @"",
+                      instance.beta && !instance.managed ? @", betas on" : @"", commit ? [@", from commit " stringByAppendingString:[commit substringToIndex:MIN(7, commit.length)]] : @"",
                       instance.externalPath ? @", a copy that was already on this Mac" : @""]];
     [lines addObject:@""];
     for (NSDictionary *check in checks) {
@@ -1550,6 +1713,11 @@ static NSArray<NSString *> *FMReleaseFiles(NSString *source) {
     NSString *sourceURL = [NSString stringWithFormat:@"%@/archive/refs/tags/%@.zip", MacroRepo, tag];
     // Repair puts the same version back, which isn't a version to go back to.
     BOOL keep = instance.version && (![tag isEqualToString:instance.version] || instance.commit);
+    NSError *problem = FMManagedProblem(instance, !keep);
+    if (problem) {
+        if (error) *error = problem;
+        return NO;
+    }
     BOOL ok = [self installArchive:url or:sourceURL named:tag message:[@"Downloading Fuzzy Macro " stringByAppendingString:tag]
                               into:instance keepPrevious:keep progress:progress error:error];
     if (ok) {
@@ -1562,6 +1730,11 @@ static NSArray<NSString *> *FMReleaseFiles(NSString *source) {
 - (BOOL)installCommit:(NSString *)sha into:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error {
     NSString *url = [NSString stringWithFormat:@"%@/archive/%@.zip", MacroRepo, sha];
     BOOL keep = instance.version && !(instance.commit && [sha hasPrefix:instance.commit]);
+    NSError *problem = FMManagedProblem(instance, !keep);
+    if (problem) {
+        if (error) *error = problem;
+        return NO;
+    }
     if (![self installArchive:url or:nil named:sha message:[@"Downloading Fuzzy Macro commit " stringByAppendingString:[sha substringToIndex:MIN(7, sha.length)]]
                          into:instance keepPrevious:keep progress:progress error:error]) return NO;
     [[NSFileManager defaultManager] removeItemAtPath:[instance.path stringByAppendingPathComponent:@"commit.txt"] error:nil];
@@ -1642,14 +1815,16 @@ static NSArray<NSString *> *FMReleaseFiles(NSString *source) {
                progress:(FMProgress)progress error:(NSError **)error {
     NSString *version = instance.version;
     if (!version) {
-        if (error) *error = FMError(@"This instance's files are missing. Use Change Version to install them again.");
+        if (error) *error = FMError(instance.managed ? @"This instance's files are missing. Use Restore Last Working Version in the More menu."
+                                                     : @"This instance's files are missing. Use Change Version to install them again.");
         return nil;
     }
     NSDictionary *manifest = [self manifest:error];
     if (!manifest) return nil;
     NSDictionary *platform = [self platformForVersion:version manifest:manifest];
     if (!platform) {
-        if (error) *error = FMError([NSString stringWithFormat:@"Fuzzy Macro %@ can't run on this Mac. Use Change Version to pick another version.", version]);
+        if (error) *error = FMError([NSString stringWithFormat:@"Fuzzy Macro %@ can't run on this Mac. Use %@.", version,
+                                     instance.managed ? @"Restore Last Working Version in the More menu" : @"Change Version to pick another version"]);
         return nil;
     }
     NSString *notReady = [NSString stringWithFormat:@"Fuzzy Macro %@ isn't ready to download yet. Try again later.", version];

@@ -60,7 +60,7 @@ OPENCV_CP37 = WHEELS + "opencv_python-4.11.0.86-cp37-cp37m-macosx_10_12_x86_64.w
 AIOHTTP_CP37 = WHEELS + "aiohttp-3.7.4.post0-cp37-cp37m-macosx_10_12_x86_64.whl#sha256=5d232cc01fbe8ae0d69c2680ea32af55e0283abfe2a31ce7d3121d296dacd711"
 
 MAC_COMMON = ["numpy<2", "pyautogui", "pillow", "discord-webhook", "pypresence", "fuzzywuzzy",
-              "python-Levenshtein", "pyscreeze<0.1.29", "gevent", "eel", "requests", "pynput", "psutil", "certifi"]
+              "python-Levenshtein", "pyscreeze<0.1.29", "gevent", "eel", "requests", "cryptography", "pynput", "psutil", "certifi"]
 MAC_PY38 = ["discord.py", "aiohttp==3.10.5", "mss==9.0.1"]
 MAC_PY37 = ["discord.py==1.7.3", AIOHTTP_CP37, "mss"]
 OCRMAC = ["opencv-python-headless<4.11", "ocrmac", "pyobjc-framework-CoreML", "pyobjc-framework-ColorSync<12.0",
@@ -83,7 +83,7 @@ MONTEREY = ["coremltools"]
 
 WINDOWS_COMMON = ["numpy<2", "opencv-python-headless<4.11", "pyautogui", "pydirectinput", "mss", "pillow",
                   "discord-webhook", "discord.py", "aiohttp==3.10.5", "pypresence", "fuzzywuzzy", "python-Levenshtein",
-                  "pyscreeze<0.1.29", "gevent", "eel", "requests", "pynput", "psutil", "certifi"]
+                  "pyscreeze<0.1.29", "gevent", "eel", "requests", "cryptography", "pynput", "psutil", "certifi"]
 
 RUNTIMES = {
     # Apple Silicon, macOS 13+

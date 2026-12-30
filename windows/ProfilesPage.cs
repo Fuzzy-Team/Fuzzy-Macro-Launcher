@@ -333,14 +333,18 @@ namespace FuzzyMacroLauncher
             var thread = new Thread(() =>
             {
                 int count = 0;
-                try { count = launcher.SyncProfiles(running); }
+                bool heldBack = false;
+                try { count = launcher.SyncProfiles(running, out heldBack); }
                 catch (Exception) { }
                 try
                 {
                     BeginInvoke((Action)(() =>
                     {
                         syncButton.Enabled = !busy;
-                        Note = count == 0 ? "Everything is up to date." : count == 1 ? "Updated 1 profile." : "Updated " + count + " profiles.";
+                        var result = count == 1 ? "Updated 1 profile." : count > 0 ? "Updated " + count + " profiles."
+                            : heldBack ? "" : "Everything is up to date.";
+                        if (heldBack) result += (count > 0 ? " " : "") + "Instances on different builds weren't synced.";
+                        Note = result;
                     }));
                 }
                 catch (InvalidOperationException) { }

@@ -130,6 +130,68 @@ namespace FuzzyMacroLauncher
             }
         }
 
+        string UpdatesPath { get { return System.IO.Path.Combine(MacroPath, "src", "data", "user", "updates"); } }
+        string StateFile { get { return System.IO.Path.Combine(UpdatesPath, "state.json"); } }
+        string RecoverCopy { get { return System.IO.Path.Combine(UpdatesPath, "recover.py"); } }
+
+        // Whether the version has the Testing Library, which picks the channel and tests inside the macro.
+        public bool HasLibrary { get { return File.Exists(System.IO.Path.Combine(MacroPath, "src", "modules", "misc", "testing_library.py")); } }
+
+        // Whether the macro's own updater manages the files. It keeps snapshots, so the launcher's installs stay out
+        // of its way.
+        public bool Managed { get { return HasLibrary || File.Exists(RecoverCopy); } }
+
+        // Whether that updater has recorded anything yet. Until it has, there is nothing of its own to go back to.
+        public bool HasUpdateRecord { get { return File.Exists(StateFile) || File.Exists(RecoverCopy); } }
+
+        // The script that turns tests off and restores, or its copy outside the files updates replace. null when
+        // there's neither.
+        public string RecoverScript
+        {
+            get
+            {
+                var script = System.IO.Path.Combine(MacroPath, "src", "recover.py");
+                return File.Exists(script) ? script : File.Exists(RecoverCopy) ? RecoverCopy : null;
+            }
+        }
+
+        // The updater's record, or null when it's missing or damaged.
+        public Dictionary<string, object> UpdateState { get { return Launcher.ReadJson(StateFile) as Dictionary<string, object>; } }
+
+        // The channel in the updater's record: stable, beta or nightly. null when it hasn't one.
+        public string Channel
+        {
+            get
+            {
+                object value;
+                var state = UpdateState;
+                var channel = state != null && state.TryGetValue("channel", out value) ? value as string : null;
+                return channel == "stable" || channel == "beta" || channel == "nightly" ? channel : null;
+            }
+        }
+
+        // The revision codes of the tests that are on, like RED-AI-4.
+        public List<string> EnabledTests
+        {
+            get
+            {
+                object value;
+                var state = UpdateState;
+                var codes = state != null && state.TryGetValue("enabled", out value) ? value as object[] : null;
+                return codes == null ? new List<string>() : codes.OfType<string>().Where(code => code.Length > 0).ToList();
+            }
+        }
+
+        // The commit, version or channel of the build in the updater's record, or null.
+        public string Build(string key)
+        {
+            object value;
+            var state = UpdateState;
+            var build = state != null && state.TryGetValue("build", out value) ? value as Dictionary<string, object> : null;
+            var text = build != null && build.TryGetValue(key, out value) ? value as string : null;
+            return string.IsNullOrEmpty(text) ? null : text;
+        }
+
         public static string CommitMarker(string macro) { return System.IO.Path.Combine(macro, "src", "webapp", "updated_commit.txt"); }
 
         static string ReadTrimmed(string path)
@@ -827,7 +889,7 @@ namespace FuzzyMacroLauncher
             catch (Exception) { return null; }
         }
 
-        void RequireKeepRunningOff(Instance instance)
+        public void RequireKeepRunningOff(Instance instance)
         {
             bool? scheduled = KeepsRunning(instance);
             if (!scheduled.HasValue)
@@ -1045,7 +1107,7 @@ namespace FuzzyMacroLauncher
             File.Move(part, destination);
         }
 
-        static object ReadJson(string path)
+        public static object ReadJson(string path)
         {
             try { return Json.DeserializeObject(File.ReadAllText(path)); }
             catch (Exception) { return null; }
@@ -1207,8 +1269,85 @@ namespace FuzzyMacroLauncher
                 AddText(zip, "system_info.txt", "platform=" + Environment.OSVersion.VersionString + "\nmachine=x86_64\ncpu_cores=" + Environment.ProcessorCount
                     + "\nmemory_gb=" + memory.ToString("0.0", CultureInfo.InvariantCulture) + "\npython_version="
                     + (python.Length > 0 ? python : "missing") + "\nmacro_version=" + (instance.Version ?? "files missing") + "\nlauncher_version="
-                    + System.Reflection.Assembly.GetExecutingAssembly().GetName().Version.ToString(3) + "\ninstance=" + instance.Name + "\n");
+                    + System.Reflection.Assembly.GetExecutingAssembly().GetName().Version.ToString(3) + "\ninstance=" + instance.Name + "\n"
+                    + (!instance.Managed ? "" : "update_channel=" + (instance.Channel ?? "unknown") + "\nbuild_version=" + (instance.Build("version") ?? "unknown")
+                        + "\nbuild_channel=" + (instance.Build("channel") ?? "unknown") + "\nbuild_commit=" + (instance.Build("commit") ?? "unknown")
+                        + "\nenabled_tests=" + (instance.UpdateState != null ? string.Join(",", instance.EnabledTests) : "unknown") + "\n"));
                 if (!string.IsNullOrEmpty(usage)) AddText(zip, "usage.csv", usage);
+            }
+        }
+
+        #endregion
+
+        #region Testing Library
+
+        // The exact channel, build and tests, for a support message.
+        static string Selection(Instance instance)
+        {
+            if (!instance.HasUpdateRecord) return "Nothing chosen yet.";
+            if (instance.UpdateState == null) return "The record of the channel and tests is missing or damaged.";
+            var tests = instance.EnabledTests;
+            return "Channel: " + (instance.Channel ?? "unknown") + ". Build: " + (instance.Build("version") ?? "unknown version") + ", "
+                + (instance.Build("channel") ?? "unknown channel") + ", commit " + (instance.Build("commit") ?? "unknown")
+                + ". Tests on: " + (tests.Count > 0 ? string.Join(", ", tests) : "none") + ".";
+        }
+
+        // Whether the launcher may replace the instance's files. For a managed one, putting the same files back, or
+        // undoing the update that brought the Testing Library, is fine until the macro's updater has a record of its own.
+        static bool MayReplace(Instance instance, bool restoring)
+        {
+            return !instance.Managed || (restoring && !instance.HasUpdateRecord);
+        }
+
+        static void RequireMayReplace(Instance instance, bool restoring)
+        {
+            if (!MayReplace(instance, restoring))
+                throw new LauncherException("“" + instance.Name + "” gets its versions from Updates & Support inside Fuzzy Macro. "
+                    + "If it can't open, use Restore Last Working Version in the More menu.");
+        }
+
+        // Runs the macro's recovery script with action "disable" (turn all tests off) or "restore" (the last working
+        // version). It works when the macro can't open. The macro has to be closed.
+        public void Recover(Instance instance, string action, Progress progress)
+        {
+            var script = instance.RecoverScript;
+            if (script == null) throw new LauncherException("This instance's recovery script is missing.");
+            // Its task could start the macro while the files change.
+            RequireKeepRunningOff(instance);
+            var python = Path.Combine(EnvironmentPath, "Scripts", "python.exe");
+            if (!File.Exists(python))
+                throw new LauncherException("The Python environment in your user folder (fuzzy-macro-env) is missing or doesn't work. "
+                    + "Choose Repair, then Repair Environment, and try again.");
+            progress(-1, action == "disable" ? "Turning off all tests" : "Restoring the last working version");
+            var info = new ProcessStartInfo(python, "-s \"" + script + "\" " + action)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = Path.Combine(instance.MacroPath, "src"),
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+            };
+            info.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+            var text = new StringBuilder();
+            DataReceivedEventHandler add = (s, e) => { if (e.Data != null) lock (text) text.AppendLine(e.Data); };
+            using (var process = new Process { StartInfo = info })
+            {
+                process.OutputDataReceived += add;
+                process.ErrorDataReceived += add;
+                process.Start();
+                // Nobody is there to answer a question.
+                process.StandardInput.Close();
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+                process.WaitForExit();
+                if (process.ExitCode == 0) return;
+                var output = text.ToString().Trim();
+                // The end of a long error says what went wrong.
+                if (output.Length > 1500) output = "…" + output.Substring(output.Length - 1500);
+                throw new LauncherException(output.Length > 0 ? output : "Recovery stopped with code " + process.ExitCode + ".");
             }
         }
 
@@ -1311,6 +1450,7 @@ namespace FuzzyMacroLauncher
         // The version kept, like 1.4.0, or null when there's none to go back to.
         public string PreviousVersionOf(Instance instance)
         {
+            if (!MayReplace(instance, true)) return null;
             var previous = PreviousPath(instance);
             string version;
             try
@@ -1331,6 +1471,7 @@ namespace FuzzyMacroLauncher
         // Puts the kept version back, keeping the current one in its place. The user's profiles and patterns stay.
         public void GoBack(Instance instance, Progress progress)
         {
+            RequireMayReplace(instance, true);
             RequireKeepRunningOff(instance);
             var previous = PreviousPath(instance);
             var current = previous + ".new";
@@ -1564,11 +1705,24 @@ namespace FuzzyMacroLauncher
             SetSyncMode(name, instance, null);
         }
 
+        // Whether two instances can share profiles. Between versions without the Testing Library, always.
+        static bool SharesProfiles(Instance a, Instance b)
+        {
+            if (!a.Managed && !b.Managed) return true;
+            if ((a.Version ?? "") != (b.Version ?? "")) return false;
+            // One record can hold the whole commit and another its start.
+            string one = a.Build("commit") ?? a.Commit, two = b.Build("commit") ?? b.Commit;
+            return one == null || two == null || one.StartsWith(two, StringComparison.OrdinalIgnoreCase) || two.StartsWith(one, StringComparison.OrdinalIgnoreCase);
+        }
+
         // For each shared profile, the newest copy of each of its files among the instances that send it goes
         // to the ones that receive it, leaving out the instance in skipFolder, which is running. A file is only
-        // replaced by a newer one, and nothing is deleted. Returns how many profiles changed.
-        public int SyncProfiles(string skipFolder)
+        // replaced by a newer one, and nothing is deleted. Returns how many profiles changed. An instance with the
+        // Testing Library only shares with ones on the same build, since another build can save profiles differently.
+        // heldBack is whether that kept any apart.
+        public int SyncProfiles(string skipFolder, out bool heldBack)
         {
+            heldBack = false;
             lock (SyncLock)
             {
                 object value;
@@ -1580,19 +1734,19 @@ namespace FuzzyMacroLauncher
                 {
                     var modes = link.Value as Dictionary<string, object>;
                     if (modes == null) continue;
-                    // The newest copy of each file among the instances that send it, and the folder it's in.
-                    var newest = new Dictionary<string, KeyValuePair<DateTime, string>>();
+                    // Each sender's files, with their dates and the folder they're in.
+                    var sent = new Dictionary<Instance, Dictionary<string, KeyValuePair<DateTime, string>>>();
                     foreach (var mode in modes)
                     {
                         Instance instance;
                         if (!byFolder.TryGetValue(mode.Key, out instance) || (mode.Value as string) == "receive") continue;
                         var root = Path.Combine(ProfilesPath(instance), link.Key);
                         if (!Directory.Exists(root)) continue;
+                        var files = sent[instance] = new Dictionary<string, KeyValuePair<DateTime, string>>();
                         foreach (var relative in ListFiles(root))
                         {
                             var date = File.GetLastWriteTimeUtc(Path.Combine(root, relative.Replace('/', '\\')));
-                            KeyValuePair<DateTime, string> best;
-                            if (!newest.TryGetValue(relative, out best) || date > best.Key) newest[relative] = new KeyValuePair<DateTime, string>(date, root);
+                            files[relative] = new KeyValuePair<DateTime, string>(date, root);
                         }
                     }
                     foreach (var mode in modes)
@@ -1600,6 +1754,21 @@ namespace FuzzyMacroLauncher
                         Instance instance;
                         if (!byFolder.TryGetValue(mode.Key, out instance) || (mode.Value as string) == "send" || instance.Folder == skipFolder) continue;
                         var root = Path.Combine(ProfilesPath(instance), link.Key);
+                        // The newest copy of each file among the instances it can share with.
+                        var newest = new Dictionary<string, KeyValuePair<DateTime, string>>();
+                        foreach (var sender in sent)
+                        {
+                            if (!SharesProfiles(sender.Key, instance))
+                            {
+                                heldBack = true;
+                                continue;
+                            }
+                            foreach (var file in sender.Value)
+                            {
+                                KeyValuePair<DateTime, string> best;
+                                if (!newest.TryGetValue(file.Key, out best) || file.Value.Key > best.Key) newest[file.Key] = file.Value;
+                            }
+                        }
                         foreach (var entry in newest)
                         {
                             if (entry.Value.Value == root) continue;
@@ -1639,7 +1808,9 @@ namespace FuzzyMacroLauncher
             {
                 Name = "Fuzzy Macro files",
                 Ok = version != null,
-                Detail = version != null ? "Version " + version : "The files are missing. Change Version or Repair Install puts them back.",
+                Detail = version != null ? "Version " + version
+                    : instance.Managed ? "The files are missing. Restore Last Working Version puts them back."
+                    : "The files are missing. Change Version or Repair Install puts them back.",
             });
             checks.Add(new Check
             {
@@ -1647,6 +1818,11 @@ namespace FuzzyMacroLauncher
                 Ok = Environment.Is64BitOperatingSystem,
                 Detail = Environment.Is64BitOperatingSystem ? "Fuzzy Macro can run here." : "Fuzzy Macro needs 64-bit Windows.",
             });
+
+            if (instance.Managed)
+            {
+                checks.Add(new Check { Name = "Channel and tests", Ok = !instance.HasUpdateRecord || instance.UpdateState != null, Detail = Selection(instance) });
+            }
 
             if (!Directory.Exists(EnvironmentPath))
             {
@@ -1704,7 +1880,7 @@ namespace FuzzyMacroLauncher
                 WindowsName() + ", " + (Environment.Is64BitOperatingSystem ? "64-bit" : "32-bit"),
             };
             var commit = instance.Commit;
-            lines.Add("Fuzzy Macro " + (instance.Version ?? "not installed") + (instance.Beta ? ", betas on" : "")
+            lines.Add("Fuzzy Macro " + (instance.Version ?? "not installed") + (instance.Beta && !instance.Managed ? ", betas on" : "")
                 + (commit != null ? ", from commit " + commit.Substring(0, Math.Min(7, commit.Length)) : "")
                 + (instance.ExternalPath != null ? ", a copy that was already on this PC" : ""));
             lines.Add("");
@@ -1880,6 +2056,7 @@ namespace FuzzyMacroLauncher
             // Repair puts the same version back, which isn't a version to go back to.
             var version = instance.Version;
             bool keep = version != null && (tag != version || instance.Commit != null);
+            RequireMayReplace(instance, !keep);
             // The zip built for the release, which the macro's updater downloads too. Older releases have none.
             InstallArchive(MacroRepo + "/releases/download/" + tag + "/Fuzzy-Macro-" + tag + ".zip",
                 MacroRepo + "/archive/refs/tags/" + tag + ".zip", tag, "Downloading Fuzzy Macro " + tag, instance, keep, progress);
@@ -1892,6 +2069,7 @@ namespace FuzzyMacroLauncher
         {
             var commit = instance.Commit;
             bool keep = instance.Version != null && !(commit != null && sha.StartsWith(commit, StringComparison.OrdinalIgnoreCase));
+            RequireMayReplace(instance, !keep);
             InstallArchive(MacroRepo + "/archive/" + sha + ".zip", null, sha, "Downloading Fuzzy Macro commit " + sha.Substring(0, 7), instance, keep, progress);
             File.Delete(Path.Combine(instance.Path, "commit.txt"));
             Instance.WriteCommit(sha, Instance.CommitMarker(instance.MacroPath));
@@ -1968,7 +2146,9 @@ namespace FuzzyMacroLauncher
         // patterns into settings/patterns itself.
         static bool IsUserData(string relative)
         {
-            return relative.StartsWith("settings/profiles/") || relative.StartsWith("settings/patterns/");
+            return relative.StartsWith("settings/profiles/") || relative.StartsWith("settings/patterns/")
+                // The macro's updater keeps its record and snapshots here.
+                || relative.StartsWith("src/data/user/updates/");
         }
 
         // A .fuzzignore line, which follows .gitignore's rules, as a regex over a path inside the macro.
@@ -2081,9 +2261,11 @@ namespace FuzzyMacroLauncher
         {
             addon = null;
             var version = instance.Version;
-            if (version == null) throw new LauncherException("This instance's files are missing. Use Change Version to install them again.");
+            if (version == null) throw new LauncherException(instance.Managed ? "This instance's files are missing. Use Restore Last Working Version in the More menu."
+                : "This instance's files are missing. Use Change Version to install them again.");
             var platform = PlatformFor(version, Manifest());
-            if (platform == null) throw new LauncherException("Fuzzy Macro " + version + " can't run on this PC. Use Change Version to pick another version.");
+            if (platform == null) throw new LauncherException("Fuzzy Macro " + version + " can't run on this PC. Use "
+                + (instance.Managed ? "Restore Last Working Version in the More menu." : "Change Version to pick another version."));
             var notReady = "Fuzzy Macro " + version + " isn't ready to download yet. Try again later.";
             const string broken = "The Python environment in your user folder (fuzzy-macro-env) doesn't work. Repair replaces it.";
 

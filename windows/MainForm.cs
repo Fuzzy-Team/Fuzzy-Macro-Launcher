@@ -112,6 +112,8 @@ namespace FuzzyMacroLauncher
         Program.Listener listener;
         readonly string startLink;
         readonly ToolStripMenuItem goBackItem = new ToolStripMenuItem();
+        // For versions with the Testing Library, in place of Change Version and Update from a Commit.
+        readonly ToolStripMenuItem versionItem, commitItem, libraryItem, updatesItem, disableItem, restoreItem;
         string logFolder;
         long logOffset;
 
@@ -224,8 +226,12 @@ namespace FuzzyMacroLauncher
 
             AddMenuItem("Copy Start Link", CopyStartLink, false);
             instanceMenu.Items.Add(new ToolStripSeparator());
-            AddMenuItem("Change Version…", () => ChangeVersion(false), true);
-            AddMenuItem("Update from a Commit…", () => ChangeVersion(true), true);
+            libraryItem = AddMenuItem("Testing Library…", () => OpenLibrary("1"), true);
+            updatesItem = AddMenuItem("Updates && Support…", () => OpenLibrary("updates"), true);
+            disableItem = AddMenuItem("Disable All Tests…", DisableTests, true);
+            restoreItem = AddMenuItem("Restore Last Working Version…", RestoreWorking, true);
+            versionItem = AddMenuItem("Change Version…", () => ChangeVersion(false), true);
+            commitItem = AddMenuItem("Update from a Commit…", () => ChangeVersion(true), true);
             goBackItem.Click += (s, e) => GoBack();
             goBackItem.Tag = true;
             instanceMenu.Items.Add(goBackItem);
@@ -246,6 +252,11 @@ namespace FuzzyMacroLauncher
                 bool? scheduled = launcher.KeepsRunning(Selected);
                 keepRunningItem.Checked = scheduled == true;
                 keepRunningItem.Text = scheduled.HasValue ? "Keep Running" : "Keep Running (unavailable)";
+                bool managed = Selected.Managed;
+                versionItem.Visible = commitItem.Visible = !managed;
+                libraryItem.Visible = Selected.HasLibrary;
+                updatesItem.Visible = managed;
+                disableItem.Visible = restoreItem.Visible = managed && Selected.RecoverScript != null;
                 var previous = launcher.PreviousVersionOf(Selected);
                 goBackItem.Visible = previous != null;
                 if (previous != null) goBackItem.Text = "Go Back to " + previous + "…";
@@ -479,12 +490,13 @@ namespace FuzzyMacroLauncher
             return button;
         }
 
-        void AddMenuItem(string text, Action action, bool changes)
+        ToolStripMenuItem AddMenuItem(string text, Action action, bool changes)
         {
             var item = new ToolStripMenuItem(text);
             item.Click += (s, e) => action();
             if (changes) item.Tag = true;
             instanceMenu.Items.Add(item);
+            return item;
         }
 
         // Runs on the UI thread, and does nothing once the window is gone.
@@ -591,6 +603,7 @@ namespace FuzzyMacroLauncher
                 var version = instance.Version;
                 var commit = instance.Commit;
                 subtitle.Text = version == null ? "Files missing"
+                    : instance.Managed ? ManagedVersion(instance)
                     : commit != null ? "Version " + version + ", commit " + commit.Substring(0, 7)
                     : "Version " + version;
             }
@@ -601,6 +614,7 @@ namespace FuzzyMacroLauncher
             play.Stop = isRunning;
             // Launching another instance while one runs asks to close it, so only a closing macro blocks it.
             play.Enabled = !busy && (!ready || !closing);
+            changeButton.Text = ready && instance.Managed ? "Updates & Support" : "Change Version";
             changeButton.Enabled = ready && !busy && !isRunning;
             moreButton.Enabled = ready && !busy;
             launcherHolder.Visible = launcherUpdate != null;
@@ -625,6 +639,19 @@ namespace FuzzyMacroLauncher
             LayoutSubtitle();
             ShowState();
             UpdateTray();
+        }
+
+        // The version with its channel and how many tests are on, like "Version 1.6.0, Beta channel, 2 tests on".
+        static string ManagedVersion(Instance instance)
+        {
+            var text = "Version " + instance.Version;
+            var commit = instance.Commit;
+            if (commit != null) text += ", commit " + commit.Substring(0, 7);
+            var channel = instance.Channel;
+            if (channel != null) text += ", " + char.ToUpperInvariant(channel[0]) + channel.Substring(1) + " channel";
+            int tests = instance.EnabledTests.Count;
+            if (tests > 0) text += ", " + tests + " test" + (tests == 1 ? "" : "s") + " on";
+            return text;
         }
 
         // The version, then the update button and Change Version right after it. The empty-state text is long enough
@@ -667,9 +694,10 @@ namespace FuzzyMacroLauncher
             return null;
         }
 
+        // With the Testing Library, the macro decides what's newer from the channel chosen there.
         Release UpdateFor(Instance instance)
         {
-            return NewerRelease(releases, instance);
+            return instance.Managed ? null : NewerRelease(releases, instance);
         }
 
         // Looks for new versions quietly, once the window is up. Offline just means no update shows.
@@ -730,7 +758,7 @@ namespace FuzzyMacroLauncher
                     if (string.IsNullOrEmpty(text) && ready && instance.ScheduleStart != null)
                     {
                         text = "Runs every day from " + Clock(instance.ScheduleStart) + " to " + Clock(instance.ScheduleStop)
-                            + (instance.ScheduleUpdate ? ", and updates first" : "") + ".";
+                            + (instance.ScheduleUpdate && !instance.Managed ? ", and updates first" : "") + ".";
                     }
                 }
                 detail.Text = text ?? "";
@@ -1136,6 +1164,12 @@ namespace FuzzyMacroLauncher
 
         void Play()
         {
+            Play(null);
+        }
+
+        // library opens the macro on its Testing Library ("1") or its Updates & Support ("updates"). null just opens it.
+        void Play(string library)
+        {
             var instance = Selected;
             if (instance == null)
             {
@@ -1150,11 +1184,11 @@ namespace FuzzyMacroLauncher
             if (running != null)
             {
                 startReason = null;
-                CloseRunning("Close and Launch", "Only one Fuzzy Macro can run at a time.", () => Launch(instance, false, false));
+                CloseRunning("Close and Launch", "Only one Fuzzy Macro can run at a time.", () => Launch(instance, false, false, library));
                 return;
             }
             startReason = null;
-            Launch(instance, false, false);
+            Launch(instance, false, false, library);
         }
 
         // Asks to close the macro that's running, then runs then once it has.
@@ -1172,25 +1206,28 @@ namespace FuzzyMacroLauncher
 
         // autostart has the macro start once it's open, instead of waiting for Start. Unattended launches come from a
         // schedule, a restart or a link, with nobody to ask, so a problem is a notification.
-        void Launch(Instance instance, bool autostart, bool unattended)
+        void Launch(Instance instance, bool autostart, bool unattended, string library = null)
         {
             restartToken++;
             string python = null, addon = null;
             bool sync = SyncingProfiles;
             Work(report =>
             {
-                if (sync) launcher.SyncProfiles(null);
+                // The macro changes its own files from these pages, so nothing else may start it meanwhile.
+                if (library != null) launcher.RequireKeepRunningOff(instance);
+                bool heldBack;
+                if (sync) launcher.SyncProfiles(null, out heldBack);
                 python = launcher.PythonFor(instance, false, report, out addon);
             }, ok =>
             {
                 if (!ok && unattended) Notify("“" + instance.Name + "” didn't start", "The launcher shows what went wrong.");
-                if (ok) Start(instance, python, addon, autostart, unattended);
+                if (ok) Start(instance, python, addon, autostart, unattended, library);
             });
         }
 
         // The macro needs administrator rights to read the screen and send input, so Windows asks once.
         // Its window stays hidden and what it prints goes to the instance's log, which the launcher shows.
-        void Start(Instance instance, string python, string addon, bool autostart, bool unattended)
+        void Start(Instance instance, string python, string addon, bool autostart, bool unattended, string library)
         {
             Action<string> failed = problem =>
             {
@@ -1227,6 +1264,7 @@ namespace FuzzyMacroLauncher
             var environment = "set \"PYTHONUNBUFFERED=1\" && set \"PYTHONIOENCODING=utf-8\" && set \"FUZZY_RUN_STATE_FILE=" + instance.StatePath + "\" && "
                 // Versions that know it start the macro once it's open. Older ones ignore it.
                 + (autostart ? "set \"FUZZY_AUTOSTART=1\" && " : "")
+                + (library != null ? "set \"FUZZY_OPEN_LIBRARY=" + library + "\" && " : "")
                 + (launcherWindow ? "set \"FUZZY_WINDOW_ROOT=" + windowRoot + "\" && " : "")
                 + (addon != null ? "set \"PYTHONPATH=" + addon + "\" && " : "");
             // -s leaves out packages the user installed for their own Python.
@@ -1412,9 +1450,54 @@ namespace FuzzyMacroLauncher
             base.OnFormClosing(e);
         }
 
+        void OpenLibrary(string page)
+        {
+            if (busy || Selected == null || SelectedRuns) return;
+            Play(page);
+        }
+
+        void DisableTests()
+        {
+            var tests = Selected.EnabledTests;
+            Recover("disable", "Disable all tests in “" + Selected.Name + "”?",
+                (tests.Count > 0 ? "On now: " + string.Join(", ", tests) + ". " : "")
+                + "Their settings and downloads are kept, so you can turn them on again in the Testing Library.", "Disable All", "All tests are off.");
+        }
+
+        void RestoreWorking()
+        {
+            Recover("restore", "Restore the last working version of “" + Selected.Name + "”?",
+                "Fuzzy Macro goes back to the last version and tests that worked, with the settings saved with them. "
+                + "Profile changes made since then can be undone.", "Restore", "Restored the last working version.");
+        }
+
+        // Asks, then runs the macro's recovery script. It doesn't open the macro, so it works when that can't start.
+        void Recover(string action, string heading, string message, string button, string done)
+        {
+            var instance = Selected;
+            if (Dialogs.Choose(this, heading, message, button, "Cancel") != 0) return;
+            // A schedule or a link can start it while the question is open.
+            if (busy || runningFolder == instance.Folder)
+            {
+                SetStatus("Close Fuzzy Macro first, then try again.");
+                return;
+            }
+            // Calls off a restart that's waiting after a crash.
+            restartToken++;
+            Work(report => launcher.Recover(instance, action, report), ok =>
+            {
+                if (ok) SetStatus(done);
+            });
+        }
+
         void ChangeVersion(bool onCommit)
         {
             var instance = Selected;
+            if (instance.Managed)
+            {
+                OpenLibrary("updates");
+                return;
+            }
             WithReleases(() =>
             {
                 string name = null;
@@ -1627,7 +1710,8 @@ namespace FuzzyMacroLauncher
             var skip = runningFolder;
             var thread = new Thread(() =>
             {
-                try { launcher.SyncProfiles(skip); }
+                bool heldBack;
+                try { launcher.SyncProfiles(skip, out heldBack); }
                 catch (Exception) { }
             });
             thread.IsBackground = true;
@@ -1757,10 +1841,18 @@ namespace FuzzyMacroLauncher
         void Repair()
         {
             var instance = Selected;
-            var choice = Dialogs.Choose(this, "Repair “" + instance.Name + "”",
+            // The macro's updater has its own record of the files, so they go back with Restore Last Working Version.
+            bool files = !(instance.Managed && instance.HasUpdateRecord);
+            var choice = !files ? Dialogs.Choose(this, "Repair “" + instance.Name + "”",
+                "Repair Environment replaces fuzzy-macro-env in your user folder, the Python environment every copy of Fuzzy Macro uses. "
+                + "The old one goes to the Recycle Bin.\n\n"
+                + "To put this instance's files back, use Restore Last Working Version in the More menu.", "Repair Environment", "Cancel")
+                : Dialogs.Choose(this, "Repair “" + instance.Name + "”",
                 "Repair Install puts this version's files back, the way an update does. Your profiles and patterns are kept.\n\n"
                 + "Repair Environment replaces fuzzy-macro-env in your user folder, the Python environment every copy of Fuzzy Macro uses. "
                 + "The old one goes to the Recycle Bin.", "Repair Install", "Repair Environment", "Cancel");
+            // Without Repair Install, the buttons are one place earlier. -1 is a closed window.
+            if (!files && choice >= 0) choice++;
             if (choice == 0)
             {
                 RepairInstall(instance);
@@ -2394,7 +2486,8 @@ namespace FuzzyMacroLauncher
             Reload(instance.Folder);
             startReason = reason;
             // An instance installed from a commit stays on it, since that was chosen on purpose.
-            if (update && instance.Commit == null) UpdateThenLaunch(instance, autostart);
+            // With the Testing Library, updates wait for the player to accept them in the macro.
+            if (update && !instance.Managed && instance.Commit == null) UpdateThenLaunch(instance, autostart);
             else Launch(instance, autostart, true);
             return null;
         }
@@ -2451,8 +2544,9 @@ namespace FuzzyMacroLauncher
                 layout.Controls.Add(new Label
                 {
                     Text = "Fuzzy Macro starts at the first time and closes at the second, every day. The launcher has to be open, "
-                        + "so turn on Open at startup in Settings to keep the schedule after a restart. Update before starting "
-                        + "installs the newest version first.",
+                        + "so turn on Open at startup in Settings to keep the schedule after a restart. "
+                        + (instance.Managed ? "This version updates from Updates && Support inside Fuzzy Macro, so it isn't updated before starting."
+                            : "Update before starting installs the newest version first."),
                     AutoSize = true,
                     MaximumSize = new Size(360, 0),
                     Margin = new Padding(0, 0, 0, 12),
@@ -2467,7 +2561,7 @@ namespace FuzzyMacroLauncher
                 times.Controls.Add(new Label { Text = "Close at", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1);
                 times.Controls.Add(stopBox, 1, 1);
                 layout.Controls.Add(times);
-                var updateBox = new CheckBox { Text = "Update before starting", AutoSize = true, Checked = instance.ScheduleUpdate, Margin = new Padding(0, 0, 0, 12) };
+                var updateBox = new CheckBox { Text = "Update before starting", AutoSize = true, Checked = instance.ScheduleUpdate, Enabled = !instance.Managed, Margin = new Padding(0, 0, 0, 12) };
                 layout.Controls.Add(updateBox);
                 var ok = new FlatButton("Save", ButtonKind.Primary) { DialogResult = DialogResult.OK, Size = new Size(110, 38) };
                 var cancel = new FlatButton("Cancel", ButtonKind.Quiet) { DialogResult = DialogResult.Cancel, Size = new Size(110, 38) };
