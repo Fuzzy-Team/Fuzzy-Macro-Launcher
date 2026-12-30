@@ -115,7 +115,7 @@ jobs:
           name: screens-${{ matrix.package }}
           path: screens
 
-  # Launches and closes the real macro from its Linux branch. Its own bugs can fail this, so a release doesn't wait for it.
+  # Launches, updates and keeps running the real macro from its Linux branch. Its own bugs can fail this, so a release doesn't wait for it.
   macro:
     needs: linux
     runs-on: ubuntu-latest
@@ -128,12 +128,25 @@ jobs:
           path: dist
       - run: |
           sudo apt-get update -q
-          sudo apt-get install -yq jq imagemagick xvfb dbus-x11 ./dist/*-Linux-x64.deb
+          sudo apt-get install -yq jq imagemagick xdotool xvfb dbus-x11 ./dist/*-Linux-x64.deb
           mkdir -p ~/Downloads screens ~/.config/google-chrome
           # Without this, Chrome shows its terms before the macro's window.
           touch ~/.config/google-chrome/"First Run"
-          curl -fsSL "https://github.com/Fuzzy-Team/Fuzzy-Macro/archive/refs/heads/$(jq -r .macroBranch linux/channel.json).tar.gz" | tar -xz -C ~/Downloads
+          branch=$(jq -r .macroBranch linux/channel.json)
+          curl -fsSL "https://github.com/Fuzzy-Team/Fuzzy-Macro/archive/refs/heads/$branch.tar.gz" | tar -xz -C ~/Downloads
+          # The launcher falls back to these when GitHub limits the address this machine shares with others.
+          query=$(jq -r '.macroBranch | @uri' linux/channel.json)
+          cache=~/.local/share/fuzzy-macro-launcher
+          mkdir -p "$cache"
+          gh api "repos/Fuzzy-Team/Fuzzy-Macro/commits?per_page=100&sha=$query" > "$cache/commits-$query.json"
+          gh api "repos/Fuzzy-Team/Fuzzy-Macro/commits?per_page=100&path=install_dependencies.sh&sha=$query" > "$cache/commits-installer-$query.json"
+          # Keep Running needs the user's own systemd, which a sign-in would have started.
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR=/run/user/$UID
+          timeout 30 bash -c 'until systemctl --user show-environment > /dev/null 2>&1; do sleep 1; done'
           xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- .github/scripts/run-macro.sh screens
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

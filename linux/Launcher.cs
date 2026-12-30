@@ -68,7 +68,9 @@ namespace FuzzyMacroLauncher
         public long Start;
         public long? End;
         public string Version = "";
-        // Why it started (you, schedule, restart, link) and how it ended (closed, schedule, error, exited).
+        // The macro process of a run Keep Running started, which tells it from the next one. null for the others.
+        public string Birth;
+        // Why it started (you, schedule, restart, link, keepRunning) and how it ended (closed, schedule, error, exited).
         public string Reason = "you", Result;
     }
 
@@ -404,13 +406,14 @@ namespace FuzzyMacroLauncher
             if (list == null) return runs;
             foreach (var item in list.OfType<Dictionary<string, object>>())
             {
-                object start, end, version, reason, result;
+                object start, end, version, reason, result, birth;
                 if (!item.TryGetValue("start", out start) || !IsNumber(start)) continue;
                 var run = new Run { Start = Convert.ToInt64(start) };
                 if (item.TryGetValue("end", out end) && IsNumber(end)) run.End = Convert.ToInt64(end);
                 if (item.TryGetValue("version", out version) && version is string) run.Version = (string)version;
                 if (item.TryGetValue("reason", out reason) && reason is string) run.Reason = (string)reason;
                 if (item.TryGetValue("result", out result) && result is string) run.Result = (string)result;
+                if (item.TryGetValue("birth", out birth) && birth is string) run.Birth = (string)birth;
                 runs.Add(run);
             }
             return runs;
@@ -423,6 +426,7 @@ namespace FuzzyMacroLauncher
                 var item = new Dictionary<string, object> { { "start", run.Start }, { "version", run.Version }, { "reason", run.Reason } };
                 if (run.End != null) item["end"] = run.End.Value;
                 if (run.Result != null) item["result"] = run.Result;
+                if (run.Birth != null) item["birth"] = run.Birth;
                 return item;
             }).ToList();
             try { File.WriteAllText(instance.HistoryPath, Json.Write(list)); }
@@ -430,11 +434,23 @@ namespace FuzzyMacroLauncher
             catch (UnauthorizedAccessException) { }
         }
 
+        // A run Keep Running started, once for each process. It may have started before the launcher opened.
+        public void BeginKeptRun(Instance instance, string birth)
+        {
+            var runs = Runs(instance);
+            if (runs.Count > 0 && runs[runs.Count - 1].End == null && runs[runs.Count - 1].Birth == birth) return;
+            AddRun(instance, runs, new Run { Start = Now() - MacroProcess.Age(birth), Version = instance.Version ?? "", Reason = "keepRunning", Birth = birth });
+        }
+
         // A run is written when it starts and finished when it ends.
         public void BeginRun(Instance instance, string reason)
         {
-            var runs = Runs(instance);
-            runs.Add(new Run { Start = Now(), Version = instance.Version ?? "", Reason = reason ?? "you" });
+            AddRun(instance, Runs(instance), new Run { Start = Now(), Version = instance.Version ?? "", Reason = reason ?? "you" });
+        }
+
+        void AddRun(Instance instance, List<Run> runs, Run run)
+        {
+            runs.Add(run);
             if (runs.Count > 50) runs.RemoveRange(0, runs.Count - 50);
             SaveRuns(instance, runs);
         }
@@ -467,6 +483,7 @@ namespace FuzzyMacroLauncher
             var started = new Dictionary<string, string>
             {
                 { "schedule", "Started by the schedule" }, { "restart", "Started again after an error" }, { "link", "Started from a link" },
+                { "keepRunning", "Started by Keep Running" },
             };
             var ended = new Dictionary<string, string>
             {
@@ -495,6 +512,8 @@ namespace FuzzyMacroLauncher
 
         public void Recycle(Instance instance)
         {
+            // An instance for a copy the user already had keeps its folder, so its service would go on starting it.
+            if (KeepRunning.IsOn(instance)) KeepRunning.TurnOff(instance);
             RecycleFolder(instance.Path);
         }
 
@@ -562,6 +581,28 @@ namespace FuzzyMacroLauncher
                 settings["notified"] = told;
                 SaveSettings(settings);
             }
+        }
+
+        // What the Remote bridge was last told about updates.
+        string sharedUpdates;
+
+        // Writes which instances have a newer version, by folder, and the last update from the Remote dashboard for the
+        // Remote bridge. A write that fails is tried again on the next call.
+        public void ShareUpdates(Dictionary<string, object> updates, Dictionary<string, object> last)
+        {
+            if (!File.Exists(Path.Combine(InstancesPath, "remote-computer-id"))) return;
+            var text = Json.Write(new Dictionary<string, object> { { "updates", updates }, { "last", last } });
+            if (text == sharedUpdates) return;
+            var path = Path.Combine(InstancesPath, "remote-updates.json");
+            try
+            {
+                // Swapped in whole, since the bridge may be reading it.
+                File.WriteAllText(path + ".tmp", text);
+                File.Move(path + ".tmp", path, true);
+                sharedUpdates = text;
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
 
         #region Open at login and links
@@ -676,6 +717,15 @@ namespace FuzzyMacroLauncher
 
         #region Network and files
 
+        // What a refused request says. GitHub answers 403 or 429 once an internet connection has used up its requests.
+        static LauncherException StatusError(HttpWebResponse response)
+        {
+            var status = (int)response.StatusCode;
+            if (status == 429 || (status == 403 && (response.Headers["X-RateLimit-Remaining"] == "0" || response.Headers["Retry-After"] != null)))
+                return new LauncherException("GitHub is limiting requests from your internet connection. Wait up to an hour, then try again. A VPN or shared network can cause this.");
+            return new LauncherException("The server answered with error " + status + ".");
+        }
+
         static HttpWebResponse Open(string url)
         {
             var request = (HttpWebRequest)WebRequest.Create(url);
@@ -689,7 +739,7 @@ namespace FuzzyMacroLauncher
             catch (WebException e)
             {
                 var response = e.Response as HttpWebResponse;
-                if (response != null) throw new LauncherException("The server answered with error " + (int)response.StatusCode + ".");
+                if (response != null) throw StatusError(response);
                 throw new LauncherException("Couldn't reach GitHub. Check your internet connection.");
             }
         }
@@ -742,7 +792,7 @@ namespace FuzzyMacroLauncher
                 // with an earlier answer on hand. A 404 means the branch is gone, which an old answer would hide.
                 var response = e.Response as HttpWebResponse;
                 if (cached != null && (response == null || response.StatusCode != HttpStatusCode.NotFound)) return cached;
-                if (response != null) throw new LauncherException("The server answered with error " + (int)response.StatusCode + ".");
+                if (response != null) throw StatusError(response);
                 throw new LauncherException("Couldn't reach GitHub. Check your internet connection.");
             }
         }

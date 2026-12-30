@@ -50,6 +50,17 @@ namespace FuzzyMacroLauncher
             catch (IOException) { return null; }
         }
 
+        // How many seconds ago a process with this birth started.
+        public static long Age(string birth)
+        {
+            try
+            {
+                var uptime = double.Parse(File.ReadAllText("/proc/uptime").Split(' ')[0], CultureInfo.InvariantCulture);
+                return Math.Max(0, (long)(uptime - long.Parse(birth.Split('@')[0], CultureInfo.InvariantCulture) / 100.0));
+            }
+            catch (IOException) { return 0; }
+        }
+
         // The process and everything it started.
         public static HashSet<int> Tree(int root)
         {

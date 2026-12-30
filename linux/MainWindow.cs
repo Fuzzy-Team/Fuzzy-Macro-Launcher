@@ -84,6 +84,12 @@ namespace FuzzyMacroLauncher
         Process running;
         string runningFolder, runningBirth;
         bool recovered, checkedRun;
+        // Set when Keep Running started the macro, so systemd has to close it.
+        bool kept, checkingKept;
+        DateTime keptCheckedAt;
+        // The last macro update asked for from the Remote dashboard: folder, state (updating, updated or failed) and
+        // version. null when there's none.
+        Dictionary<string, object> remoteUpdate;
         bool opened, closing, probing;
         // The macro's own run state, from a file it writes: 0 stopping, 1 starting, 2 running, 4 reconnecting,
         // 6 paused, 3 ready. -1 until it writes one.
@@ -249,7 +255,9 @@ namespace FuzzyMacroLauncher
                 ReadMacroState();
                 MeasureUsage();
                 if (running != null && recovered && MacroProcess.Birth(running.Id) != runningBirth) MacroEnded(running);
+                if ((DateTime.UtcNow - keptCheckedAt).TotalSeconds >= 2) FindKept();
                 RunSchedules();
+                ShareUpdates();
                 if ((DateTime.UtcNow - updatesCheckedAt).TotalHours > 6)
                 {
                     updatesCheckedAt = DateTime.UtcNow;
@@ -416,17 +424,47 @@ namespace FuzzyMacroLauncher
                 var birth = saved["birth"] as string;
                 var instance = InstanceIn(saved["folder"] as string);
                 if (birth == null || instance == null || MacroProcess.Birth(id) != birth) return;
-                running = Process.GetProcessById(id);
-                runningBirth = birth;
-                recovered = true;
-                runningFolder = instance.Folder;
-                stateFile = instance.StatePath;
-                opened = true;
-                macroState = -1;
-                meter = new UsageMeter();
+                Follow(Process.GetProcessById(id), birth, instance);
             }
             catch (Exception) { notice = "Could not reconnect to Macro. Check the running instance before launching."; }
         }
+
+        // Follows a macro this launcher didn't start itself.
+        void Follow(Process process, string birth, Instance instance)
+        {
+            running = process;
+            runningBirth = birth;
+            recovered = true;
+            runningFolder = instance.Folder;
+            stateFile = instance.StatePath;
+            opened = true;
+            macroState = -1;
+            TrackUsage(instance);
+        }
+
+        // Finds a macro that Keep Running started, at sign-in or after a crash.
+        async void FindKept()
+        {
+            keptCheckedAt = DateTime.UtcNow;
+            if (running != null || busy || checkingKept) return;
+            var on = instances.Where(KeepRunning.IsOn).ToList();
+            if (on.Count == 0) return;
+            checkingKept = true;
+            var found = await Task.Run(() => on.Select(i => (i.Folder, Id: KeepRunning.ProcessOf(i))).FirstOrDefault(each => each.Id > 1));
+            checkingKept = false;
+            var instance = found.Folder != null ? InstanceIn(found.Folder) : null;
+            var birth = instance != null ? MacroProcess.Birth(found.Id) : null;
+            if (running != null || busy || birth == null || !KeepRunning.IsOn(instance)) return;
+            try { Follow(Process.GetProcessById(found.Id), birth, instance); }
+            catch (ArgumentException) { return; }
+            kept = true;
+            notice = null;
+            launcher.BeginKeptRun(instance, birth);
+            RefreshView();
+        }
+
+        // Its files can't change while it runs, or while Keep Running could start it halfway through.
+        bool CanChange(Instance instance) { return !SelectedRuns && !KeepRunning.IsOn(instance); }
 
         #endregion
 
@@ -491,7 +529,7 @@ namespace FuzzyMacroLauncher
             play.Stop = isRunning;
             // Launching another instance while one runs asks to close it, so only a closing macro blocks it.
             play.IsEnabled = !busy && (!ready || !closing);
-            changeButton.IsEnabled = ready && !busy && !isRunning;
+            changeButton.IsEnabled = ready && !busy && CanChange(instance);
             moreButton.IsEnabled = ready && !busy;
             launcherButton.IsVisible = launcherUpdate != null;
             if (launcherUpdate != null) launcherButton.Label = "Update Launcher to " + launcherUpdate.Version;
@@ -500,7 +538,7 @@ namespace FuzzyMacroLauncher
             var update = ready ? UpdateFor(instance) : null;
             updateButton.IsVisible = update != null;
             if (update != null) updateButton.Label = "Update to " + update.Short;
-            updateButton.IsEnabled = ready && !busy && !isRunning;
+            updateButton.IsEnabled = changeButton.IsEnabled;
             addButton.IsEnabled = !busy;
             profilesButton.Selected = profilesPage.IsVisible;
             remoteButton.Selected = remotePage.IsVisible;
@@ -596,18 +634,22 @@ namespace FuzzyMacroLauncher
         {
             var instance = Selected;
             if (instance == null || busy) return;
-            bool idle = !SelectedRuns;
+            bool idle = !SelectedRuns, changes = CanChange(instance);
             var menu = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight };
             menu.Items.Add(Look.Item("Open Folder", () => OpenPath(instance.MacroPath)));
             menu.Items.Add(Look.Item("Health Check…", HealthCheck));
             menu.Items.Add(Look.Item("Run History…", RunHistory));
             menu.Items.Add(Look.Item("Schedule…", ScheduleInstance));
+            var keep = Look.Item("Keep Running", KeepInstanceRunning);
+            keep.ToggleType = MenuItemToggleType.CheckBox;
+            keep.IsChecked = KeepRunning.IsOn(instance);
+            menu.Items.Add(keep);
             menu.Items.Add(Look.Item("Copy Start Link", CopyStartLink));
             menu.Items.Add(new Separator());
-            menu.Items.Add(Look.Item("Change Version…", ChangeVersion, idle));
+            menu.Items.Add(Look.Item("Change Version…", ChangeVersion, changes));
             var previous = launcher.PreviousVersionOf(instance);
-            if (previous != null) menu.Items.Add(Look.Item("Go Back to " + previous + "…", GoBack, idle));
-            menu.Items.Add(Look.Item("Repair…", Repair, idle));
+            if (previous != null) menu.Items.Add(Look.Item("Go Back to " + previous + "…", GoBack, changes));
+            menu.Items.Add(Look.Item("Repair…", Repair, changes));
             menu.Items.Add(Look.Item("Duplicate", DuplicateInstance, idle));
             menu.Items.Add(Look.Item("Back Up…", BackUp));
             menu.Items.Add(new Separator());
@@ -656,13 +698,15 @@ namespace FuzzyMacroLauncher
 
         // The commit to update the instance to, or null when it has the newest. A copy whose commit isn't known gets the
         // newest too, unless it's a Git checkout, which its owner updates.
-        Commit UpdateFor(Instance instance)
+        static Commit UpdateFor(Instance instance, List<Commit> commits)
         {
             if (commits == null || commits.Count == 0 || instance.Version == null) return null;
             var current = instance.Commit;
             if (current == null ? Path.Exists(Path.Combine(instance.MacroPath, ".git")) : commits[0].Sha.StartsWith(current, StringComparison.OrdinalIgnoreCase)) return null;
             return commits[0];
         }
+
+        Commit UpdateFor(Instance instance) { return UpdateFor(instance, commits); }
 
         // Looks for new commits quietly. Offline just means no update shows.
         async void CheckForUpdates()
@@ -746,6 +790,64 @@ namespace FuzzyMacroLauncher
                 "It's on " + instance.Version + (current != null ? ", commit " + current.Substring(0, 7) : "") + " now. Your profiles and patterns are kept."
                 + (details.Length > 0 ? "\n\nWhat's new:" : ""), details, "Update", "Cancel") != 0) return;
             if (await Work(report => launcher.InstallCommit(update.Sha, instance, report))) SetStatus("Updated to " + update.Short + ".");
+        }
+
+        // fuzzylauncher://update-macro?folder=, from the Remote dashboard. It installs the instance's newest version without
+        // asking and leaves the macro closed. The dashboard shows how it went.
+        async void UpdateMacroFromLink(string folder)
+        {
+            var instance = InstanceIn(folder);
+            // A second request while one is installing leaves the first one's progress alone.
+            if (instance == null || remoteUpdate != null && (string)remoteUpdate["state"] == "updating") return;
+            if (running != null || busy || KeepRunning.IsOn(instance))
+            {
+                SetRemoteUpdate(folder, "failed", "");
+                SetStatus("“" + instance.Name + "” can update once Macro is closed.");
+                return;
+            }
+            // A restart that was waiting after a crash would open the macro again.
+            restartToken++;
+            var offered = UpdateFor(instance);
+            SetRemoteUpdate(folder, "updating", offered != null ? offered.Short : "");
+            List<Commit> found = null;
+            string updated = null, failed = null;
+            await Work(report =>
+            {
+                report(-1, "Checking for updates");
+                try
+                {
+                    found = launcher.Commits();
+                    var update = UpdateFor(instance, found);
+                    if (update != null) launcher.InstallCommit(update.Sha, instance, report);
+                    var commit = instance.Commit;
+                    updated = update != null ? update.Short : commit != null ? commit.Substring(0, 7) : instance.Version;
+                    if (updated == null) failed = "Something went wrong.";
+                }
+                catch (Exception e) { failed = e.Message; }
+            });
+            if (found != null && found.Count > 0) commits = found;
+            SetRemoteUpdate(folder, updated != null ? "updated" : "failed", updated ?? "");
+            RefreshView();
+            if (updated != null) SetStatus("“" + instance.Name + "” is on " + updated + ".");
+            else Notify("“" + instance.Name + "” couldn't update", failed);
+        }
+
+        void SetRemoteUpdate(string folder, string state, string version)
+        {
+            remoteUpdate = new Dictionary<string, object> { { "folder", folder }, { "state", state }, { "version", version } };
+        }
+
+        // Tells the Remote bridge which instances have a newer version and how the last update from the dashboard went.
+        void ShareUpdates()
+        {
+            if (running != null) remoteUpdate = null;
+            var updates = new Dictionary<string, object>();
+            foreach (var instance in instances)
+            {
+                var update = UpdateFor(instance);
+                if (update != null && !KeepRunning.IsOn(instance)) updates[instance.Folder] = update.Short;
+            }
+            launcher.ShareUpdates(updates, remoteUpdate ?? new Dictionary<string, object>());
         }
 
         #endregion
@@ -893,8 +995,11 @@ namespace FuzzyMacroLauncher
             if (busy || running != null || token != restartToken) return;
             string python = null;
             bool sync = profilesPage.SyncsAutomatically;
+            // One that crashed may be waiting for systemd to start it again, beside this one.
+            var on = instances.Where(KeepRunning.IsOn).ToList();
             var work = Work(report =>
             {
+                foreach (var each in on) KeepRunning.Stop(each);
                 if (sync) launcher.SyncProfiles(null);
                 python = launcher.PythonFor(instance, false, report);
             });
@@ -970,10 +1075,7 @@ namespace FuzzyMacroLauncher
             opened = closing = false;
             macroState = -1;
             notice = null;
-            usageText = null;
-            meter = new UsageMeter();
-            if (usageFolder != instance.Folder) usageRows.Clear();
-            usageFolder = instance.Folder;
+            TrackUsage(instance);
             Reload(instance.Folder);
             await process.WaitForExitAsync();
             MacroEnded(process);
@@ -990,6 +1092,25 @@ namespace FuzzyMacroLauncher
             var process = running;
             var birth = runningBirth;
             if (recovered && MacroProcess.Birth(process.Id) != birth) return;
+            if (kept)
+            {
+                closing = true;
+                afterClose = then;
+                stopReason = reason;
+                RefreshView();
+                var instance = InstanceIn(runningFolder);
+                try { await Task.Run(() => KeepRunning.Stop(instance)); }
+                catch (LauncherException e)
+                {
+                    if (running != process) return;
+                    closing = false;
+                    afterClose = null;
+                    stopReason = null;
+                    RefreshView();
+                    await Dialogs.Tell(this, "Couldn't close Fuzzy Macro", e.Message);
+                }
+                return;
+            }
             if (!MacroProcess.Stop(process.Id))
             {
                 if (running != process || MacroProcess.Birth(process.Id) == null) return;
@@ -1019,7 +1140,7 @@ namespace FuzzyMacroLauncher
             int code = recovered ? 0 : process.ExitCode;
             int group = process.Id;
             Task.Run(() => MacroProcess.CloseWindows(group));
-            recovered = false;
+            recovered = kept = false;
             SaveRun(null, null);
             running = null;
             runningFolder = runningBirth = null;
@@ -1106,6 +1227,14 @@ namespace FuzzyMacroLauncher
                 startReason = "restart";
                 if (again != null) Launch(again, wasRunning, true);
             }, TimeSpan.FromSeconds(10));
+        }
+
+        void TrackUsage(Instance instance)
+        {
+            usageText = null;
+            meter = new UsageMeter();
+            if (usageFolder != instance.Folder) usageRows.Clear();
+            usageFolder = instance.Folder;
         }
 
         // Measures the running macro every 2 seconds, keeping the last hour.
@@ -1232,15 +1361,52 @@ namespace FuzzyMacroLauncher
             Reload(null);
         }
 
+        // systemd starts the macro at sign-in and again a minute after it crashes, until this is turned off.
+        async void KeepInstanceRunning()
+        {
+            var instance = Selected;
+            if (KeepRunning.IsOn(instance))
+            {
+                if (await Dialogs.Choose(this, "Stop Keeping “" + instance.Name + "” Running?",
+                    "Fuzzy Macro no longer starts when you sign in or after it crashes. The copy Keep Running started closes now.",
+                    null, "Stop Keeping It Running", "Cancel") != 0) return;
+                await Work(report =>
+                {
+                    report(-1, "Turning Keep Running off");
+                    KeepRunning.TurnOff(instance);
+                });
+                return;
+            }
+            if (await Dialogs.Choose(this, "Keep “" + instance.Name + "” Running?",
+                "Fuzzy Macro starts now, when you sign in, and again a minute after it crashes. A normal close, such as Discord's /close, "
+                + "is not undone; the macro then starts again at your next sign-in.\n\nAny Fuzzy Macro that is already running closes first. "
+                + "Turn this off again to stop it.", null, "Keep It Running", "Cancel") != 0) return;
+            Action turnOn = async () => await Work(report =>
+            {
+                // run_macro.sh can't install the libraries, so without them systemd would only try again each minute.
+                launcher.PythonFor(instance, false, report);
+                report(-1, "Turning Keep Running on");
+                KeepRunning.TurnOn(instance);
+            });
+            // Closing waits for one that's already closing, so it can't also turn this on.
+            if (closing) SetStatus("Wait for Fuzzy Macro to close, then turn on Keep Running.");
+            else if (running != null) StopMacro(turnOn);
+            else turnOn();
+        }
+
         // Two repairs: the instance's own files, or the Python environment all instances share.
         async void Repair()
         {
             var instance = Selected;
+            // Keep Running could start a macro while the environment is being replaced.
+            bool kept = instances.Any(KeepRunning.IsOn);
             var choice = await Dialogs.Choose(this, "Repair “" + instance.Name + "”",
                 "Repair Install puts this version's files back, the way an update does. Your profiles and patterns are kept.\n\n"
                 + "Repair Environment replaces fuzzy-macro-env in your home folder, the Python environment every copy of Fuzzy Macro uses. "
-                + "The old one goes to the Trash.", null, "Repair Install", "Repair Environment", "Cancel");
+                + "The old one goes to the Trash." + (kept ? "\n\nTurn off Keep Running for all instances before repairing the shared environment." : ""),
+                null, kept ? new[] { "Repair Install", "Cancel" } : new[] { "Repair Install", "Repair Environment", "Cancel" });
             if (choice == 0) RepairInstall(instance);
+            else if (kept) return;
             else if (choice == 1 && running != null)
             {
                 await CloseRunning("Close and Repair", "Every copy of Fuzzy Macro uses the Python environment Repair Environment replaces.", () => RepairEnvironment(instance));
@@ -1647,7 +1813,7 @@ namespace FuzzyMacroLauncher
             ShowInstances();
             Reload(instance.Folder);
             startReason = reason;
-            if (update) UpdateThenLaunch(instance, autostart);
+            if (update && !KeepRunning.IsOn(instance)) UpdateThenLaunch(instance, autostart);
             else Launch(instance, autostart, true);
             return null;
         }
@@ -1757,6 +1923,12 @@ namespace FuzzyMacroLauncher
             if (action == "update-launcher")
             {
                 UpdateLauncherFromLink();
+                return;
+            }
+            if (action == "update-macro")
+            {
+                string folder;
+                if (values.TryGetValue("folder", out folder)) UpdateMacroFromLink(folder);
                 return;
             }
             if (action != "launch" && action != "start") return;
