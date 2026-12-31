@@ -429,7 +429,8 @@ namespace FuzzyMacroLauncher
             Launcher.RegisterLinks();
             if (launcher.OpensAtLogin) launcher.OpensAtLogin = true;
             listener = new Program.Listener(message => Post(() => Forwarded(message)));
-            FindExisting();
+            // A launch from a link or at sign-in has something else to do, so it doesn't ask.
+            FindExisting(startLink == null && !Environment.GetCommandLineArgs().Contains("--login"));
             CheckForUpdates();
             CheckLauncher();
             updatesCheckedAt = DateTime.UtcNow;
@@ -1093,16 +1094,21 @@ namespace FuzzyMacroLauncher
         }
 
         // Fuzzy Macro folders already on this PC show up on their own, once each.
-        void FindExisting()
+        void FindExisting(bool offer)
         {
             var thread = new Thread(() =>
             {
                 List<string> found;
                 try { found = launcher.FindInstallations(); }
                 catch (Exception) { return; }
-                if (found.Count == 0) return;
                 Post(() =>
                 {
+                    if (found.Count == 0)
+                    {
+                        if (offer) OfferInstall();
+                        return;
+                    }
+                    FinishSetup();
                     var added = launcher.AdoptInstallations(found);
                     Reload(Selected != null ? Selected.Folder : added[0].Folder);
                     SetStatus(added.Count == 1 ? "Found a Fuzzy Macro on this PC and added it."
@@ -1111,6 +1117,22 @@ namespace FuzzyMacroLauncher
             });
             thread.IsBackground = true;
             thread.Start();
+        }
+
+        // Asks once, on the first run, when there's no Fuzzy Macro on this PC to add.
+        void OfferInstall()
+        {
+            // Not over another dialog, or while something else is going on. The next start asks instead.
+            if (busy || !CanFocus || launcher.BoolSetting("setupDone", false)) return;
+            FinishSetup();
+            if (launcher.Instances().Count > 0) return;
+            if (Dialogs.Choose(this, "Install Fuzzy Macro?", "The launcher didn't find Fuzzy Macro on this PC. It can install it, or you can choose Not Now and use Add Existing for a copy you already have.",
+                "Install", "Not Now") == 0) NewInstance();
+        }
+
+        void FinishSetup()
+        {
+            if (!launcher.BoolSetting("setupDone", false)) launcher.SetBoolSetting("setupDone", true);
         }
 
         void AddExisting()
