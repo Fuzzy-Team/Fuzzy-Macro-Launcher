@@ -627,9 +627,14 @@ def execute(gui, msg, seen):
 
 
 def stream_url():
+    import re
     try:
         url = Path("stream_url.txt").read_text().strip()
-        if len(url) < 256 and url.startswith("https://") and ".trycloudflare.com" in url:
+        if len(url) >= 256:
+            return None
+        # One name in front of trycloudflare.com, then the end or a path. Checking the whole text keeps out
+        # lookalikes such as evil.example\.trycloudflare.com, which browsers and urlparse read differently.
+        if re.fullmatch(r"https://[a-z0-9-]+\.trycloudflare\.com(:443)?([/?#][!-\[\]-~]*)?", url, re.IGNORECASE):
             return url
     except (OSError, ValueError):
         pass
