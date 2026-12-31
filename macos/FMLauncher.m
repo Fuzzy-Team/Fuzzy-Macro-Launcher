@@ -220,7 +220,10 @@ static NSString *FMOutput(NSString *tool, NSArray *arguments) {
     }
     NSData *data = [pipe.fileHandleForReading readDataToEndOfFile];
     [task waitUntilExit];
-    return task.terminationStatus == 0 ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+    if (task.terminationStatus != 0) return nil;
+    // unzip prints some bytes of names such as Japanese ones as "?", which leaves broken UTF-8.
+    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
+        ?: [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
 }
 
 // Zip names the launcher will unpack: relative, no parent-directory pieces, no drive letters.
@@ -239,7 +242,7 @@ static BOOL FMZipNameSafe(NSString *name) {
 // After unpack, a symlink whose target sits outside folder would let later reads escape.
 static BOOL FMUnpackedTreeSafe(NSString *folder, NSError **error) {
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *root = folder.stringByStandardizingPath;
+    NSString *root = folder.stringByResolvingSymlinksInPath;
     NSString *prefix = [root stringByAppendingString:@"/"];
     NSDirectoryEnumerator *walk = [fm enumeratorAtPath:folder];
     for (NSString *relative in walk) {
