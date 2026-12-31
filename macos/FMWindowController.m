@@ -1133,11 +1133,30 @@ static BOOL FMIsCommitHash(NSString *text) {
 
 - (void)finishSetup {
     NSMutableDictionary *settings = [_launcher settings];
+    BOOL first = !settings[@"setupDone"];
     settings[@"setupDone"] = @YES;
     [_launcher saveSettings:settings];
     _setup.hidden = YES;
     [self refresh];
     [self pollLog];
+    // The search has run by now, so no instances means there's no Fuzzy Macro on this Mac to add.
+    if (first && _launcher.platform && !_scanning && !_busy && ![_launcher instances].count) [self offerInstall];
+}
+
+- (void)offerInstall {
+    NSAlert *alert = FMAlert();
+    alert.messageText = @"Install Fuzzy Macro?";
+    alert.informativeText = _existance.count
+        ? @"Fuzzy Macro isn't on this Mac yet. To bring your Existance Macro data with you, choose Not Now and use "
+           "Migrate Existance Macro in the sidebar."
+        : @"Fuzzy Macro isn't on this Mac yet. The launcher can install it for you.";
+    [alert addButtonWithTitle:@"Install"];
+    [alert addButtonWithTitle:@"Not Now"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response != NSAlertFirstButtonReturn) return;
+        // After the sheet is gone, so the version picker doesn't open over it.
+        dispatch_async(dispatch_get_main_queue(), ^{ [self newInstance:nil]; });
+    }];
 }
 
 - (void)addExisting:(id)sender {
