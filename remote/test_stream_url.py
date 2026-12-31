@@ -52,6 +52,17 @@ class StreamUrlTests(unittest.TestCase):
         self.write("https://abcd.trycloudflare.com:8443")
         self.assertIsNone(fuzzy_remote.stream_url())
 
+    def test_rejects_what_browsers_read_as_another_host(self):
+        for url in ("https://evil.example\\.trycloudflare.com", "https://evil.example\t.trycloudflare.com",
+                    "https://.trycloudflare.com", "https://evil.example#.trycloudflare.com"):
+            self.write(url)
+            self.assertIsNone(fuzzy_remote.stream_url(), url)
+
+    def test_accepts_stream_and_report_keys(self):
+        for url in ("https://ab-cd.trycloudflare.com/?k=a_b-1&r=c_d-2", "https://ab-cd.trycloudflare.com/report?k=c_d-2"):
+            self.write(url)
+            self.assertEqual(fuzzy_remote.stream_url(), url)
+
     def test_rejects_long_url(self):
         self.write("https://abcd.trycloudflare.com/" + ("a" * 256))
         self.assertIsNone(fuzzy_remote.stream_url())

@@ -257,7 +257,7 @@ static BOOL FMUnpackedTreeSafe(NSString *folder, NSError **error) {
 }
 
 // Lists the zip first so a name with ".." or an absolute path never reaches ditto, then unpacks and
-// refuses links that resolve outside the destination.
+// refuses links that resolve outside the destination. ditto itself never writes through a link in the zip.
 static BOOL FMUnpackZip(NSString *zip, NSString *folder, NSError **error) {
     NSString *listing = FMOutput(@"/usr/bin/unzip", @[@"-Z1", zip]);
     if (!listing) {

@@ -6,7 +6,7 @@ const views = [
   { path: /^\/(\?nav=top)?$/, title: 'Fuzzy Macro', partition: 'fuzzy', options: { width: 1200, height: 820 } },
   { path: /^\/mini\.html$/, title: 'Fuzzy Macro Mini', partition: 'fuzzy', options: { width: 340, height: 232, useContentSize: true } },
   // The report remembers its hidden graphs in a cookie, so its session is saved.
-  { path: /^\/report(#\w+)?$/, title: 'Fuzzy Macro Report', partition: 'persist:report', options: { width: 1100, height: 760 } }
+  { path: /^\/report(\?k=[\w-]+)?(#\w+)?$/, title: 'Fuzzy Macro Report', partition: 'persist:report', options: { width: 1100, height: 760 } }
 ]
 const windows = new Map()
 const argument = process.argv.find(value => value.startsWith('--fuzzy-url='))

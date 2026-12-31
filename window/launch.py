@@ -130,7 +130,7 @@ def attach():
 
     def open_report(url, new=0, autoraise=True):
         # The main window's profile hands the report to the app that's already open.
-        if main and re.fullmatch(r"http://127\.0\.0\.1:\d+/report(#\w+)?", url):
+        if main and re.fullmatch(r"http://127\.0\.0\.1:\d+/report(\?k=[\w-]+)?(#\w+)?", url):
             try:
                 subprocess.Popen(window(main, url), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 return True
