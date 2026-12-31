@@ -1147,9 +1147,10 @@ static BOOL FMIsCommitHash(NSString *text) {
     NSAlert *alert = FMAlert();
     alert.messageText = @"Install Fuzzy Macro?";
     alert.informativeText = _existance.count
-        ? @"Fuzzy Macro isn't on this Mac yet. To bring your Existance Macro data with you, choose Not Now and use "
-           "Migrate Existance Macro in the sidebar."
-        : @"Fuzzy Macro isn't on this Mac yet. The launcher can install it for you.";
+        ? @"The launcher didn't find Fuzzy Macro on this Mac. To bring your Existance Macro data with you, choose Not Now "
+           "and use Migrate Existance Macro in the sidebar."
+        : @"The launcher didn't find Fuzzy Macro on this Mac. It can install it, or you can choose Not Now and use "
+           "Add Existing for a copy you already have.";
     [alert addButtonWithTitle:@"Install"];
     [alert addButtonWithTitle:@"Not Now"];
     [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {

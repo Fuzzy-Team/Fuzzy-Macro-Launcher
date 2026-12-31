@@ -1126,7 +1126,7 @@ namespace FuzzyMacroLauncher
             if (busy || !CanFocus || launcher.BoolSetting("setupDone", false)) return;
             FinishSetup();
             if (launcher.Instances().Count > 0) return;
-            if (Dialogs.Choose(this, "Install Fuzzy Macro?", "Fuzzy Macro isn't on this PC yet. The launcher can install it for you.",
+            if (Dialogs.Choose(this, "Install Fuzzy Macro?", "The launcher didn't find Fuzzy Macro on this PC. It can install it, or you can choose Not Now and use Add Existing for a copy you already have.",
                 "Install", "Not Now") == 0) NewInstance();
         }
 
