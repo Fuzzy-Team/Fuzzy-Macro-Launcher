@@ -21,6 +21,17 @@ DIGESTS = {
 }
 
 
+def _refuse_unsafe_zip(archive):
+    with zipfile.ZipFile(archive) as package:
+        for name in package.namelist():
+            normalized = name.replace("\\", "/")
+            parts = Path(normalized).parts
+            if (normalized.startswith("/") or normalized.startswith("\\")
+                    or (len(normalized) >= 2 and normalized[1] == ":")
+                    or ".." in parts):
+                raise OSError("The window download failed verification")
+
+
 def name_mac_app(folder):
     app = folder / "Fuzzy Macro.app"
     (folder / "Electron.app").rename(app)
@@ -74,10 +85,12 @@ def runtime(root):
             raise OSError("The window download failed verification")
         staging = Path(temp) / "runtime"
         if mac:
+            _refuse_unsafe_zip(archive)
             subprocess.run(["/usr/bin/ditto", "-xk", str(archive), str(staging)], check=True)
             name_mac_app(staging)
         else:
             with zipfile.ZipFile(archive) as package:
+                _refuse_unsafe_zip(archive)
                 package.extractall(staging)
         if not (staging / binary).is_file():
             raise OSError("The window download is incomplete")

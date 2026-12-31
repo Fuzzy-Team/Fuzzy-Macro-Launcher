@@ -629,7 +629,17 @@ def execute(gui, msg, seen):
 def stream_url():
     try:
         url = Path("stream_url.txt").read_text().strip()
-        if len(url) < 256 and url.startswith("https://") and ".trycloudflare.com" in url:
+        if len(url) >= 256:
+            return None
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme != "https" or parsed.username is not None or parsed.password is not None:
+            return None
+        if parsed.port not in (None, 443):
+            return None
+        host = (parsed.hostname or "").rstrip(".").lower()
+        # Hostname must be a subdomain of trycloudflare.com. A substring check would accept
+        # lookalikes such as evil.trycloudflare.com.attacker.example.
+        if host.endswith(".trycloudflare.com") and host != "trycloudflare.com":
             return url
     except (OSError, ValueError):
         pass

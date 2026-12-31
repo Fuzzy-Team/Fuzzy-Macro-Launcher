@@ -223,6 +223,61 @@ static NSString *FMOutput(NSString *tool, NSArray *arguments) {
     return task.terminationStatus == 0 ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
 }
 
+// Zip names the launcher will unpack: relative, no parent-directory pieces, no drive letters.
+static BOOL FMZipNameSafe(NSString *name) {
+    if (!name.length) return NO;
+    if ([name rangeOfString:@"\0"].location != NSNotFound) return NO;
+    NSString *normalized = [name stringByReplacingOccurrencesOfString:@"\\" withString:@"/"];
+    if ([normalized hasPrefix:@"/"]) return NO;
+    if (normalized.length >= 2 && [normalized characterAtIndex:1] == ':') return NO;
+    for (NSString *part in [normalized componentsSeparatedByString:@"/"]) {
+        if ([part isEqualToString:@".."]) return NO;
+    }
+    return YES;
+}
+
+// After unpack, a symlink whose target sits outside folder would let later reads escape.
+static BOOL FMUnpackedTreeSafe(NSString *folder, NSError **error) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *root = folder.stringByStandardizingPath;
+    NSString *prefix = [root stringByAppendingString:@"/"];
+    NSDirectoryEnumerator *walk = [fm enumeratorAtPath:folder];
+    for (NSString *relative in walk) {
+        if (![walk.fileAttributes[NSFileType] isEqualToString:NSFileTypeSymbolicLink]) continue;
+        NSString *resolved = [[folder stringByAppendingPathComponent:relative] stringByResolvingSymlinksInPath];
+        if (![resolved isEqualToString:root] && ![resolved hasPrefix:prefix]) {
+            if (error) *error = FMError(@"That zip holds a link the launcher won't unpack.");
+            return NO;
+        }
+    }
+    return YES;
+}
+
+// Lists the zip first so a name with ".." or an absolute path never reaches ditto, then unpacks and
+// refuses links that resolve outside the destination.
+static BOOL FMUnpackZip(NSString *zip, NSString *folder, NSError **error) {
+    NSString *listing = FMOutput(@"/usr/bin/unzip", @[@"-Z1", zip]);
+    if (!listing) {
+        if (error) *error = FMError(@"That zip couldn't be read.");
+        return NO;
+    }
+    for (NSString *line in [listing componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        if (!line.length) continue;
+        if (!FMZipNameSafe(line)) {
+            if (error) *error = FMError(@"That zip holds a path the launcher won't unpack.");
+            return NO;
+        }
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
+    if (!FMRun(@"/usr/bin/ditto", @[@"-x", @"-k", zip, folder], error)) return NO;
+    if (!FMUnpackedTreeSafe(folder, error)) {
+        [fm removeItemAtPath:folder error:nil];
+        return NO;
+    }
+    return YES;
+}
+
 static NSString *FMSHA256(NSString *path) {
     NSFileHandle *file = [NSFileHandle fileHandleForReadingAtPath:path];
     if (!file) return nil;
@@ -954,7 +1009,7 @@ static BOOL FMSnapshot(FMInstance *instance, NSString *folder) {
 - (FMInstance *)restoreBackup:(NSString *)zipPath error:(NSError **)error {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *folder = [[self.root stringByAppendingPathComponent:@"downloads"] stringByAppendingPathComponent:[NSUUID UUID].UUIDString];
-    BOOL unpacked = FMRun(@"/usr/bin/ditto", @[@"-x", @"-k", zipPath, folder], nil);
+    BOOL unpacked = FMUnpackZip(zipPath, folder, nil);
     // The Fuzzy Macro folder is the zip's top folder, or the zip itself.
     NSString *found = unpacked && FMIsMacro(folder) ? folder : nil;
     for (NSString *name in [fm contentsOfDirectoryAtPath:folder error:nil]) {
@@ -1002,7 +1057,7 @@ static NSString *FMProfileRoot(NSString *unpacked) {
 - (NSString *)unpackProfiles:(NSString *)zipPath error:(NSError **)error {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *folder = [[self.root stringByAppendingPathComponent:@"downloads"] stringByAppendingPathComponent:[NSUUID UUID].UUIDString];
-    if (!FMRun(@"/usr/bin/ditto", @[@"-x", @"-k", zipPath, folder], error)) {
+    if (!FMUnpackZip(zipPath, folder, error)) {
         [fm removeItemAtPath:folder error:nil];
         return nil;
     }
@@ -1342,7 +1397,7 @@ NSArray<NSString *> *FMRunLines(NSDictionary *run, BOOL runningNow) {
 
     progress(-1, @"Preparing the update");
     NSString *unpacked = [downloads stringByAppendingPathComponent:[NSUUID UUID].UUIDString];
-    BOOL ok = FMRun(@"/usr/bin/ditto", @[@"-x", @"-k", zip, unpacked], error);
+    BOOL ok = FMUnpackZip(zip, unpacked, error);
     [fm removeItemAtPath:zip error:nil];
     NSString *fresh = [unpacked stringByAppendingPathComponent:app.lastPathComponent];
     if (ok && ![fm fileExistsAtPath:fresh]) {
@@ -1578,7 +1633,7 @@ static NSArray<NSString *> *FMReleaseFiles(NSString *source) {
 
     progress(-1, @"Installing files");
     NSString *unpacked = [downloads stringByAppendingPathComponent:[NSUUID UUID].UUIDString];
-    BOOL ok = FMRun(@"/usr/bin/ditto", @[@"-x", @"-k", zip, unpacked], error);
+    BOOL ok = FMUnpackZip(zip, unpacked, error);
     [fm removeItemAtPath:zip error:nil];
     NSArray *top = ok ? [fm contentsOfDirectoryAtPath:unpacked error:nil] : nil;
     if (ok && top.count != 1) {
@@ -1743,7 +1798,19 @@ static NSArray<NSString *> *FMReleaseFiles(NSString *source) {
     NSString *partial = [folder stringByAppendingString:@".partial"];
     [fm removeItemAtPath:partial error:nil];
     [fm createDirectoryAtPath:partial withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *listing = FMOutput(@"/usr/bin/tar", @[@"-tzf", archive]);
+    BOOL namesSafe = listing != nil;
+    for (NSString *line in [listing componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        if (line.length && !FMZipNameSafe(line)) namesSafe = NO;
+    }
+    if (!namesSafe) {
+        [fm removeItemAtPath:archive error:nil];
+        [fm removeItemAtPath:partial error:nil];
+        if (error) *error = FMError(@"The download was damaged. Try again.");
+        return NO;
+    }
     BOOL ok = FMRun(@"/usr/bin/tar", @[@"-xzf", archive, @"-C", partial], error)
+        && FMUnpackedTreeSafe(partial, error)
         && [fm moveItemAtPath:partial toPath:folder error:error];
     [fm removeItemAtPath:archive error:nil];
     if (!ok) [fm removeItemAtPath:partial error:nil];

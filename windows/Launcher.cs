@@ -854,15 +854,14 @@ namespace FuzzyMacroLauncher
             var script = Path.Combine(instance.MacroPath, "run_macro.bat");
             if (!File.Exists(script)) throw new LauncherException("This instance has no Fuzzy Macro installed yet. Install one before keeping it running.");
             string complaint;
-            // In older Fuzzy Macro versions run_macro.bat asks for administrator rights, and the highest run level
-            // lets it skip that. Windows refuses it to a launcher that isn't running as administrator, and those
-            // versions then ask at sign-in as they do when double-clicked.
-            if (CreateKeepRunningTask(task, script, instance.MacroPath, "HighestAvailable", out complaint)
-                || CreateKeepRunningTask(task, script, instance.MacroPath, "LeastPrivilege", out complaint)) return;
+            // Keep Running never asks Task Scheduler for administrator rights. Older Fuzzy Macro versions whose
+            // run_macro.bat wants those rights will show the same UAC prompt at sign-in that they show when
+            // double-clicked.
+            if (CreateKeepRunningTask(task, script, instance.MacroPath, out complaint)) return;
             throw new LauncherException("Windows couldn't schedule the task that starts “" + instance.Name + "” at sign-in. " + complaint);
         }
 
-        static bool CreateKeepRunningTask(string task, string script, string workingFolder, string runLevel, out string complaint)
+        static bool CreateKeepRunningTask(string task, string script, string workingFolder, out string complaint)
         {
             string user;
             using (var identity = WindowsIdentity.GetCurrent()) user = SecurityElement.Escape(identity.Name);
@@ -878,7 +877,7 @@ namespace FuzzyMacroLauncher
                 + "    <Principal id=\"Author\">\r\n"
                 + "      <UserId>" + user + "</UserId>\r\n"
                 + "      <LogonType>InteractiveToken</LogonType>\r\n"
-                + "      <RunLevel>" + runLevel + "</RunLevel>\r\n"
+                + "      <RunLevel>LeastPrivilege</RunLevel>\r\n"
                 + "    </Principal>\r\n"
                 + "  </Principals>\r\n"
                 + TaskSettings
@@ -927,6 +926,65 @@ namespace FuzzyMacroLauncher
         #endregion
 
         #region Network and files
+
+        // Zip names the launcher will unpack: relative, no parent-directory pieces, no drive letters.
+        static bool ZipNameSafe(string name)
+        {
+            if (string.IsNullOrEmpty(name) || name.IndexOf('\0') >= 0) return false;
+            var normalized = name.Replace('/', '\\');
+            if (Path.IsPathRooted(normalized) || normalized.IndexOf(':') >= 0) return false;
+            foreach (var part in normalized.Split(new[] { '\\' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (part == "..") return false;
+            }
+            return true;
+        }
+
+        static bool PathInside(string root, string path)
+        {
+            var prefix = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(path, root, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // After unpack, a reparse point would let later reads leave the folder. Fuzzy Macro zips don't need them.
+        static void RejectReparsePoints(string folder)
+        {
+            foreach (var path in Directory.GetFileSystemEntries(folder, "*", SearchOption.AllDirectories))
+            {
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException("That zip holds a link the launcher won't unpack.");
+            }
+        }
+
+        // Unpacks entry by entry so a name with ".." or an absolute path never lands outside folder.
+        // .NET Framework 4.8's ExtractToDirectory does not refuse those names.
+        static void ExtractZipSafely(string zipPath, string folder)
+        {
+            Directory.CreateDirectory(folder);
+            var root = Path.GetFullPath(folder);
+            using (var zip = ZipFile.OpenRead(zipPath))
+            {
+                foreach (var entry in zip.Entries)
+                {
+                    var relative = (entry.FullName ?? "").Replace('/', '\\');
+                    if (!ZipNameSafe(relative))
+                        throw new InvalidDataException("That zip holds a path the launcher won't unpack.");
+                    var target = Path.GetFullPath(Path.Combine(root, relative));
+                    if (!PathInside(root, target))
+                        throw new InvalidDataException("That zip holds a path the launcher won't unpack.");
+                    if (string.IsNullOrEmpty(entry.Name))
+                    {
+                        Directory.CreateDirectory(target);
+                        continue;
+                    }
+                    var parent = Path.GetDirectoryName(target);
+                    if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                    entry.ExtractToFile(target, true);
+                }
+            }
+            RejectReparsePoints(folder);
+        }
 
         // What a refused request says. GitHub answers 403 or 429 once an internet connection has used up its requests.
         static LauncherException StatusError(HttpWebResponse response)
@@ -1392,7 +1450,7 @@ namespace FuzzyMacroLauncher
             const string notBackup = "That zip isn't a backup of Fuzzy Macro.";
             try
             {
-                try { ZipFile.ExtractToDirectory(zipPath, folder); }
+                try { ExtractZipSafely(zipPath, folder); }
                 catch (Exception e) when (e is InvalidDataException || e is IOException || e is UnauthorizedAccessException || e is NotSupportedException)
                 {
                     throw new LauncherException(notBackup);
@@ -1457,7 +1515,7 @@ namespace FuzzyMacroLauncher
             var folder = Path.Combine(Downloads, Guid.NewGuid().ToString("N"));
             try
             {
-                ZipFile.ExtractToDirectory(zipPath, folder);
+                ExtractZipSafely(zipPath, folder);
             }
             catch (InvalidDataException)
             {
@@ -1771,7 +1829,7 @@ namespace FuzzyMacroLauncher
             var unpacked = Path.Combine(Downloads, Guid.NewGuid().ToString("N"));
             try
             {
-                ZipFile.ExtractToDirectory(zip, unpacked);
+                ExtractZipSafely(zip, unpacked);
                 var fresh = Directory.GetFiles(unpacked, "*.exe").FirstOrDefault();
                 if (fresh == null) throw new LauncherException("The download didn't contain the launcher.");
                 var old = exe + ".old";
@@ -1942,7 +2000,7 @@ namespace FuzzyMacroLauncher
             var unpacked = Path.Combine(Downloads, Guid.NewGuid().ToString("N"));
             try
             {
-                ZipFile.ExtractToDirectory(zip, unpacked);
+                ExtractZipSafely(zip, unpacked);
                 var top = Directory.GetFileSystemEntries(unpacked);
                 if (top.Length != 1 || !Directory.Exists(top[0])) throw new LauncherException("The download didn't contain Fuzzy Macro.");
                 if (keepPrevious) KeepPreviousOf(instance);
@@ -2154,7 +2212,7 @@ namespace FuzzyMacroLauncher
             DeleteFolder(partial);
             try
             {
-                ZipFile.ExtractToDirectory(archive, partial);
+                ExtractZipSafely(archive, partial);
                 Directory.Move(partial, folder);
             }
             finally
