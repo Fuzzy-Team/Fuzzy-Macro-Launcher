@@ -34,7 +34,7 @@ namespace FuzzyMacroLauncher
         // Profiles and how instances share them, over the instance's side of the window while it shows.
         readonly ProfilesPage profilesPage;
         readonly SettingsPage settingsPage;
-        readonly FlatButton remoteButton, pairButton, elevateButton;
+        readonly FlatButton remoteButton, pairButton;
         readonly FlowLayoutPanel remotePage;
         readonly Label remoteTitle, remoteNote;
         readonly TextBox viewerIDs;
@@ -362,11 +362,6 @@ namespace FuzzyMacroLauncher
             settingsPage.CheckForUpdates = CheckUpdates;
             settingsPage.TrayOn = () => TrayOn;
             settingsPage.ToggleTray = ToggleTray;
-            settingsPage.LoginEnabled = () =>
-            {
-                if (!Launcher.IsElevated && launcher.RemoteControlsEnabled())
-                    MaybePromptElevate("Restart Launcher as administrator so Open at startup can start it with administrator rights after you sign in?");
-            };
             Controls.Add(main);
             Controls.Add(profilesPage);
             Controls.Add(settingsPage);
@@ -396,9 +391,6 @@ namespace FuzzyMacroLauncher
             dashboard.Click += (s,e) => OpenDashboard();
             actions.Controls.AddRange(new Control[] { saveAccess, pairButton, dashboard });
             remotePage.Controls.Add(actions);
-            elevateButton = new FlatButton("Restart as Administrator", ButtonKind.Quiet) { Size = new Size(200, 36), Margin = new Padding(0, 6, 0, 6), Visible = !Launcher.IsElevated };
-            elevateButton.Click += (s, e) => RestartElevated();
-            remotePage.Controls.Add(elevateButton);
             remoteNote = new Label { AutoSize = true, MaximumSize = new Size(455,0) };
             remotePage.Controls.Add(remoteNote);
             Controls.Add(remotePage);
@@ -620,8 +612,6 @@ namespace FuzzyMacroLauncher
             remoteButton.Selected = remotePage.Visible;
             remoteButton.Enabled = instance != null && !busy;
             pairButton.Enabled = instances.Count > 0 && !busy;
-            elevateButton.Visible = !Launcher.IsElevated;
-            elevateButton.Enabled = !busy && running == null;
             settingsButton.Selected = settingsPage.Visible;
             profilesPage.Busy = settingsPage.Busy = busy;
             list.Enabled = !busy;
@@ -1192,8 +1182,7 @@ namespace FuzzyMacroLauncher
             });
         }
 
-        // The macro needs administrator rights to read the screen and send input, so Windows asks once.
-        // Its window stays hidden and what it prints goes to the instance's log, which the launcher shows.
+        // The macro's console window stays hidden and what it prints goes to the instance's log, which the launcher shows.
         void Start(Instance instance, string python, string addon, bool autostart, bool unattended)
         {
             Action<string> failed = problem =>
@@ -1226,8 +1215,7 @@ namespace FuzzyMacroLauncher
                 MessageBox.Show(this, e.Message, "Fuzzy Macro couldn't start", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
-            // An elevated start can't be given environment variables, so cmd sets them. Python writes UTF-8 so
-            // the log reads the same on every PC.
+            // Python writes UTF-8 so the log reads the same on every PC.
             var environment = "set \"PYTHONUNBUFFERED=1\" && set \"PYTHONIOENCODING=utf-8\" && set \"FUZZY_RUN_STATE_FILE=" + instance.StatePath + "\" && "
                 // Versions that know it start the macro once it's open. Older ones ignore it.
                 + (autostart ? "set \"FUZZY_AUTOSTART=1\" && " : "")
@@ -1236,25 +1224,16 @@ namespace FuzzyMacroLauncher
             // -s leaves out packages the user installed for their own Python.
             var bridge = launcherWindow ? "import os; runpy.run_path(os.path.join(os.environ['FUZZY_WINDOW_ROOT'],'launch.py')); " : "";
             var command = "(" + environment + "cd /d \"" + src + "\" && \"" + python + "\" -s -c \"import importlib.util,runpy; " + bridge + "importlib.util.find_spec('fuzzy_remote') and __import__('fuzzy_remote').attach(); runpy.run_path('main.py',run_name='__main__')\") >> \"" + instance.LogPath + "\" 2>&1";
-            var elevated = Launcher.IsElevated;
             var info = new ProcessStartInfo("cmd.exe", "/c \"" + command + "\"")
             {
-                UseShellExecute = !elevated,
-                Verb = elevated ? null : "runas",
+                UseShellExecute = false,
                 WorkingDirectory = src,
-                WindowStyle = ProcessWindowStyle.Hidden,
-                CreateNoWindow = elevated,
+                CreateNoWindow = true,
             };
             Process process;
             try
             {
                 process = Process.Start(info);
-            }
-            catch (Win32Exception e) when (e.NativeErrorCode == 1223)
-            {
-                SetStatus("Fuzzy Macro needs administrator access. Click Launch and choose Yes.");
-                failed("Fuzzy Macro needs administrator access. Restart Launcher as administrator from Remote Access.");
-                return;
             }
             catch (Exception e)
             {
@@ -1287,8 +1266,8 @@ namespace FuzzyMacroLauncher
             waiter.Start();
         }
 
-        // The macro runs with administrator rights, so ending it takes an elevated taskkill and Windows asks again.
-        // then runs once the macro has closed.
+        // A macro that runs as administrator, such as one an older launcher started, takes an elevated taskkill, so
+        // Windows asks first. then runs once the macro has closed.
         void StopMacro(Action then, string reason = null)
         {
             if (closing) return;
@@ -1296,13 +1275,13 @@ namespace FuzzyMacroLauncher
             try
             {
                 if (recoveredBirth != 0 && UsageMeter.Birth(running.Id) != recoveredBirth) return;
-                var elevated = Launcher.IsElevated;
+                var allowed = UsageMeter.CanEnd(running.Id);
                 Process.Start(new ProcessStartInfo("taskkill.exe", "/PID " + running.Id + " /T /F")
                 {
-                    UseShellExecute = !elevated,
-                    Verb = elevated ? null : "runas",
+                    UseShellExecute = !allowed,
+                    Verb = allowed ? null : "runas",
                     WindowStyle = ProcessWindowStyle.Hidden,
-                    CreateNoWindow = elevated,
+                    CreateNoWindow = allowed,
                 });
                 closing = true;
                 afterClose = then;
@@ -1985,9 +1964,7 @@ namespace FuzzyMacroLauncher
             remotePage.BringToFront();
             remotePage.Visible = true;
             remoteTitle.Text = "Remote Access";
-            remoteNote.Text = !Launcher.IsElevated
-                ? "On Windows, Fuzzy Macro needs administrator rights. Restart Launcher as administrator so Remote can launch and close Macro without a Windows prompt."
-                : SelectedRuns ? "Pairing and access apply to every instance on this computer, including running ones." : "Pairing and access apply to every instance on this computer. Revoke a computer from Devices on the dashboard.";
+            remoteNote.Text = SelectedRuns ? "Pairing and access apply to every instance on this computer, including running ones." : "Pairing and access apply to every instance on this computer. Revoke a computer from Devices on the dashboard.";
             try
             {
                 var data = File.Exists(AccessPath) ? new System.Web.Script.Serialization.JavaScriptSerializer()
@@ -2023,51 +2000,8 @@ namespace FuzzyMacroLauncher
                 if (File.Exists(AccessPath)) File.Replace(temp, AccessPath, null);
                 else File.Move(temp, AccessPath);
                 remoteNote.Text = "Access saved.";
-                if (permissions[0].Checked) MaybePromptElevate();
             }
             catch (Exception error) { remoteNote.Text = error.Message; }
-        }
-
-        void RestartElevated()
-        {
-            if (Launcher.IsElevated || busy) return;
-            if (running != null)
-            {
-                Dialogs.Choose(this, "Close Fuzzy Macro first", "Close the running Fuzzy Macro before restarting Launcher as administrator.", "OK");
-                return;
-            }
-            try
-            {
-                var started = Process.Start(new ProcessStartInfo(Application.ExecutablePath, "--restarted")
-                {
-                    UseShellExecute = true,
-                    Verb = "runas",
-                });
-                if (started == null) return;
-            }
-            catch (Win32Exception e) when (e.NativeErrorCode == 1223)
-            {
-                SetStatus("Administrator access wasn't granted.");
-                return;
-            }
-            catch (Exception e)
-            {
-                MessageBox.Show(this, e.Message, "Couldn't restart as administrator", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-            quitting = true;
-            Close();
-        }
-
-        void MaybePromptElevate(string message = null)
-        {
-            if (Launcher.IsElevated || running != null) return;
-            if (Dialogs.Choose(this, "Restart as administrator?",
-                message ?? "Fuzzy Macro needs administrator rights on Windows. Restart Launcher as administrator now so remote Launch and Close don't get stuck on an administrator popup?",
-                "Restart as Administrator", "Later") == 0)
-            {
-                RestartElevated();
-            }
         }
 
         void PairRemote()
@@ -2131,11 +2065,7 @@ namespace FuzzyMacroLauncher
                 }
             }, ok =>
             {
-                if (ok)
-                {
-                    remoteNote.Text = "Computer paired. Its instances appear on the dashboard.";
-                    if (!File.Exists(AccessPath) || launcher.RemoteControlsEnabled()) MaybePromptElevate();
-                }
+                if (ok) remoteNote.Text = "Computer paired. Its instances appear on the dashboard.";
             });
         }
 

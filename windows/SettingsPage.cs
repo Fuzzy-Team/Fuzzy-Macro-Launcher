@@ -25,7 +25,6 @@ namespace FuzzyMacroLauncher
         // Whether the notification area shows the status, and a change of that, which the window carries out.
         public Func<bool> TrayOn;
         public Action ToggleTray;
-        public Action LoginEnabled;
 
         public SettingsPage(Launcher launcher)
         {
@@ -50,8 +49,11 @@ namespace FuzzyMacroLauncher
             backgroundBox.Click += (s, e) => launcher.SetBoolSetting("stayOpen", backgroundBox.Checked);
             loginBox.Click += (s, e) =>
             {
-                launcher.OpensAtLogin = loginBox.Checked;
-                if (loginBox.Checked && LoginEnabled != null) LoginEnabled();
+                bool on = loginBox.Checked;
+                launcher.OpensAtLogin = on;
+                loginBox.Checked = launcher.OpensAtLogin;
+                if (loginBox.Checked != on)
+                    MessageBox.Show(this, "Windows didn't save the change. Try again, and choose Yes if Windows asks for permission.", "Couldn't change Open at startup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             };
             windowBox.Click += (s, e) => launcher.SetBoolSetting("launcherWindow", windowBox.Checked);
             restartBox.Click += (s, e) => launcher.SetBoolSetting("restartOnCrash", restartBox.Checked);

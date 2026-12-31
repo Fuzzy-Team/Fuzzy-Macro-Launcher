@@ -591,18 +591,6 @@ namespace FuzzyMacroLauncher
             }
         }
 
-        // True when Remote is paired or configured with remote controls enabled.
-        public bool RemoteControlsEnabled()
-        {
-            var access = Path.Combine(InstancesPath, "remote-access.json");
-            var computer = Path.Combine(InstancesPath, "remote-computer-id");
-            if (!File.Exists(access) && !File.Exists(computer)) return false;
-            var data = ReadJson(access) as Dictionary<string, object>;
-            if (data == null) return File.Exists(computer);
-            object controls;
-            return data.TryGetValue("controls", out controls) && (object.Equals(controls, true) || object.Equals(controls, 1));
-        }
-
         string remoteFolder;
 
         // The folder with the Remote bridge. Self-updates replace only the executable, so it carries the bridge inside
@@ -701,49 +689,18 @@ namespace FuzzyMacroLauncher
             + "    <Priority>7</Priority>\r\n"
             + "  </Settings>\r\n";
 
-        static bool SetStartupTask(bool on)
+        static bool DeleteStartupTask()
         {
-            if (!on) return RunSchtasks("/Delete /TN \"" + StartupTaskName + "\" /F");
+            return RunSchtasks("/Delete /TN \"" + StartupTaskName + "\" /F");
+        }
 
-            string user;
-            using (var identity = WindowsIdentity.GetCurrent()) user = SecurityElement.Escape(identity.Name);
-            var exe = SecurityElement.Escape(ExePath);
-            var xml = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
-                + "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n"
-                + "  <Triggers>\r\n"
-                + "    <LogonTrigger>\r\n"
-                + "      <Enabled>true</Enabled>\r\n"
-                + "      <UserId>" + user + "</UserId>\r\n"
-                + "    </LogonTrigger>\r\n"
-                + "  </Triggers>\r\n"
-                + "  <Principals>\r\n"
-                + "    <Principal id=\"Author\">\r\n"
-                + "      <UserId>" + user + "</UserId>\r\n"
-                + "      <LogonType>InteractiveToken</LogonType>\r\n"
-                + "      <RunLevel>HighestAvailable</RunLevel>\r\n"
-                + "    </Principal>\r\n"
-                + "  </Principals>\r\n"
-                + TaskSettings
-                + "  <Actions Context=\"Author\">\r\n"
-                + "    <Exec>\r\n"
-                + "      <Command>" + exe + "</Command>\r\n"
-                + "      <Arguments>--login</Arguments>\r\n"
-                + "    </Exec>\r\n"
-                + "  </Actions>\r\n"
-                + "</Task>\r\n";
-            var path = Path.Combine(Path.GetTempPath(), "fuzzy-startup-" + Guid.NewGuid().ToString("N") + ".xml");
-            try
+        static string RunCommand { get { return "\"" + ExePath + "\" --login"; } }
+
+        static object SavedRunCommand()
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
             {
-                File.WriteAllText(path, xml, Encoding.Unicode);
-                return RunSchtasks("/Create /TN \"" + StartupTaskName + "\" /XML \"" + path + "\" /F");
-            }
-            catch (IOException) { return false; }
-            catch (UnauthorizedAccessException) { return false; }
-            finally
-            {
-                try { File.Delete(path); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                return key == null ? null : key.GetValue(StartupTaskName);
             }
         }
 
@@ -753,7 +710,7 @@ namespace FuzzyMacroLauncher
             {
                 using (var key = Registry.CurrentUser.CreateSubKey(RunKey))
                 {
-                    if (on) key.SetValue(StartupTaskName, "\"" + ExePath + "\" --login");
+                    if (on) key.SetValue(StartupTaskName, RunCommand);
                     else key.DeleteValue(StartupTaskName, false);
                 }
             }
@@ -762,34 +719,27 @@ namespace FuzzyMacroLauncher
             catch (IOException) { }
         }
 
-        // Whether the launcher opens when Windows starts. Elevated runs use Task Scheduler so login starts stay
-        // elevated without a UAC prompt; unelevated runs fall back to HKCU Run.
+        // Whether the launcher opens when Windows starts. Older launchers that ran as administrator used
+        // Task Scheduler instead of HKCU Run. Their task starts this one as administrator too, so turning it on,
+        // which every start does while it's on, replaces the task. Only an administrator may delete it.
         public bool OpensAtLogin
         {
             get
             {
-                using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
-                {
-                    if (key != null && key.GetValue(StartupTaskName) != null) return true;
-                }
-                return HasStartupTask();
+                return SavedRunCommand() != null || HasStartupTask();
             }
             set
             {
                 if (value)
                 {
-                    if (IsElevated && SetStartupTask(true))
-                    {
-                        SetRunValue(false);
-                        return;
-                    }
-                    if (HasStartupTask()) return;
                     SetRunValue(true);
+                    // The task goes only once its replacement is saved, and with both the launcher would start twice.
+                    if (RunCommand.Equals(SavedRunCommand()) && HasStartupTask() && !DeleteStartupTask()) SetRunValue(false);
                 }
                 else
                 {
                     SetRunValue(false);
-                    if (HasStartupTask() && !SetStartupTask(false) && !IsElevated)
+                    if (HasStartupTask() && !DeleteStartupTask() && !IsElevated)
                     {
                         try
                         {
@@ -904,9 +854,9 @@ namespace FuzzyMacroLauncher
             var script = Path.Combine(instance.MacroPath, "run_macro.bat");
             if (!File.Exists(script)) throw new LauncherException("This instance has no Fuzzy Macro installed yet. Install one before keeping it running.");
             string complaint;
-            // The highest run level lets run_macro.bat skip its administrator prompt. Windows refuses it to a
-            // launcher that isn't running as administrator, and the script then asks at sign-in as it does when
-            // double-clicked.
+            // In older Fuzzy Macro versions run_macro.bat asks for administrator rights, and the highest run level
+            // lets it skip that. Windows refuses it to a launcher that isn't running as administrator, and those
+            // versions then ask at sign-in as they do when double-clicked.
             if (CreateKeepRunningTask(task, script, instance.MacroPath, "HighestAvailable", out complaint)
                 || CreateKeepRunningTask(task, script, instance.MacroPath, "LeastPrivilege", out complaint)) return;
             throw new LauncherException("Windows couldn't schedule the task that starts “" + instance.Name + "” at sign-in. " + complaint);
