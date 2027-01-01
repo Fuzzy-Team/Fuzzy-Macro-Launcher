@@ -692,6 +692,30 @@ class LiveUpdates:
     def __init__(self):
         self.rows = self.revision = None
         self.check_logs = self.check_stats = 0
+        self.report_path = self.updated = self.totals = None
+
+    def report_summary(self, interactive):
+        # Macro uses the saved report's mtime as its revision. Older versions may
+        # not expose its path, so fall back to their normal payload builder.
+        path = None
+        try:
+            path = interactive.settingsManager.getUserDataPath("hourly_report_stats.pkl")
+            if path == self.report_path:
+                try:
+                    stamp = os.path.getmtime(path)
+                except FileNotFoundError:
+                    stamp = 0
+                if stamp == self.updated:
+                    return self.updated, self.totals
+        except (AttributeError, OSError, TypeError):
+            pass
+        data = interactive.buildReportPayload()
+        updated, totals = data.get("updated", 0), summary(data)
+        if path is not None and (totals is not None or not updated):
+            self.report_path, self.updated, self.totals = path, updated, totals
+        else:
+            self.report_path = None
+        return updated, totals
 
     def collect(self, gui, policy, now):
         update = {}
@@ -704,13 +728,13 @@ class LiveUpdates:
             self.check_stats = now + 30
             try:
                 from modules.reports import interactive
-                data = interactive.buildReportPayload()
+                updated, totals = self.report_summary(interactive)
                 history = interactive.listHistory()
                 revision = ",".join(str(int(stamp)) for stamp in (
-                    data.get("updated", 0) * 1000,
+                    updated * 1000,
                     *[next((entry["start"] for entry in history[key]), 0) for key in ("hours", "sessions")]))
                 if revision != self.revision:
-                    update.update(summary=summary(data), revision=revision)
+                    update.update(summary=totals, revision=revision)
                     self.revision = revision
             except Exception:
                 pass
