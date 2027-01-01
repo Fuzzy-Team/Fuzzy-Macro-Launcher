@@ -1486,10 +1486,35 @@ namespace FuzzyMacroLauncher
             return checks;
         }
 
-        // Whether the macro can press keys and move the mouse, which install_dependencies.sh sets up.
+        // Whether the macro can press keys, move the mouse and read the keyboard for hotkeys, which
+        // install_dependencies.sh sets up. Other programs' rules, such as Steam's, can allow the first two alone.
         public static bool InputAllowed
         {
-            get { return access("/dev/uinput", 2) == 0; }
+            get { return access("/dev/uinput", 2) == 0 && KeyboardReadable(); }
+        }
+
+        // The macro's own test: one real keyboard can be read, or there is none.
+        static bool KeyboardReadable()
+        {
+            var found = false;
+            try
+            {
+                foreach (var folder in Directory.GetDirectories("/sys/class/input", "event*"))
+                {
+                    try
+                    {
+                        if (File.ReadAllText(Path.Combine(folder, "device", "name")).StartsWith("Fuzzy Macro")) continue;
+                        // The lowest keys are in the last word, and a keyboard has every key from Esc to S.
+                        var keys = File.ReadAllText(Path.Combine(folder, "device", "capabilities", "key")).Trim().Split(' ').Last();
+                        if ((Convert.ToUInt64(keys, 16) & 0xFFFFFFFE) != 0xFFFFFFFE) continue;
+                    }
+                    catch (IOException) { continue; } // unplugged just now
+                    if (access("/dev/input/" + Path.GetFileName(folder), 4) == 0) return true;
+                    found = true;
+                }
+            }
+            catch (IOException) { } // no input devices to list
+            return !found;
         }
 
         [DllImport("libc", SetLastError = true)]
