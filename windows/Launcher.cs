@@ -227,8 +227,17 @@ namespace FuzzyMacroLauncher
         public Launcher()
         {
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-            // The copy an update replaced can only be deleted once that launcher has quit.
-            try { File.Delete(System.Reflection.Assembly.GetExecutingAssembly().Location + ".old"); }
+            // The copies updates replaced can only be deleted once those launchers have quit.
+            var exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            try
+            {
+                foreach (var old in Directory.GetFiles(Path.GetDirectoryName(exe), Path.GetFileName(exe) + "*.old"))
+                {
+                    try { File.Delete(old); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             foreach (var folder in new[] { "instances", "addons", "downloads" }) Directory.CreateDirectory(Path.Combine(Root, folder));
@@ -1807,8 +1816,9 @@ namespace FuzzyMacroLauncher
         }
 
         // Downloads the update and puts it in place of the running launcher. A running program can be renamed
-        // but not overwritten, so the old copy is renamed to .old, which the next start deletes. The caller then
-        // starts the new copy, whose path this returns, and quits.
+        // but not overwritten, so the old copy is renamed to end in .old, which the next start deletes. Each gets
+        // its own name, since one from an earlier update may still be in use. The caller then starts the new copy,
+        // whose path this returns, and quits.
         public string InstallLauncher(LauncherRelease update, Progress progress)
         {
             var exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
@@ -1832,8 +1842,7 @@ namespace FuzzyMacroLauncher
                 ExtractZipSafely(zip, unpacked);
                 var fresh = Directory.GetFiles(unpacked, "*.exe").FirstOrDefault();
                 if (fresh == null) throw new LauncherException("The download didn't contain the launcher.");
-                var old = exe + ".old";
-                File.Delete(old);
+                var old = exe + "." + Guid.NewGuid().ToString("N") + ".old";
                 File.Move(exe, old);
                 try
                 {
