@@ -1970,29 +1970,68 @@ namespace FuzzyMacroLauncher
             catch (UnauthorizedAccessException) { }
         }
 
+        // Where the environment being replaced stays until the new one is ready. The installer only makes
+        // fuzzy-macro-env itself, so the current one moves aside.
+        static readonly string ReplacedPath = EnvironmentPath + ".replaced";
+
+        // Finishes a replacement that was cut off: puts the old environment back, or trashes it when the new one has
+        // its libraries.
+        static void FinishReplacing()
+        {
+            if (!Directory.Exists(ReplacedPath)) return;
+            try
+            {
+                if (File.Exists(InstalledPath)) RecycleFolder(ReplacedPath);
+                else
+                {
+                    if (Directory.Exists(EnvironmentPath)) RecycleFolder(EnvironmentPath);
+                    Directory.Move(ReplacedPath, EnvironmentPath);
+                }
+            }
+            // The next one tries again.
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
         // Python from fuzzy-macro-env. The macro's own installer makes the environment and its libraries, and runs again
         // when a version brings a different installer, since that's where its libraries are listed. replaceEnvironment
-        // sends the current environment to the Trash first.
+        // makes a new one and sends the current one to the Trash. The current one stays if that fails.
         public string PythonFor(Instance instance, bool replaceEnvironment, Progress progress)
         {
             var macro = instance.MacroPath;
             if (instance.Version == null) throw new LauncherException("This instance's files are missing. Use Change Version to install them again.");
             if (!RunsOnLinux(macro)) throw new LauncherException("This copy of Fuzzy Macro isn't the Linux version. Use Change Version to put the Linux version in.");
-            if (replaceEnvironment && Directory.Exists(EnvironmentPath)) RecycleFolder(EnvironmentPath);
-
-            var script = Path.Combine(macro, InstallerName);
-            var hash = Sha256(script);
-            bool installed = File.Exists(PythonPath) && File.Exists(InstalledPath) && File.ReadAllLines(InstalledPath).Contains(hash);
-            if (!installed)
+            FinishReplacing();
+            bool replacing = replaceEnvironment && Directory.Exists(EnvironmentPath);
+            if (replacing)
             {
-                InstallLibraries(instance, script, progress);
-                File.AppendAllText(InstalledPath, hash + "\n");
+                if (Directory.Exists(ReplacedPath))
+                    throw new LauncherException("The launcher couldn't move “" + ReplacedPath + "” to the Trash. Move it there and try again.");
+                Directory.Move(EnvironmentPath, ReplacedPath);
             }
+            try
+            {
+                var script = Path.Combine(macro, InstallerName);
+                var hash = Sha256(script);
+                bool installed = File.Exists(PythonPath) && File.Exists(InstalledPath) && File.ReadAllLines(InstalledPath).Contains(hash);
+                if (!installed)
+                {
+                    InstallLibraries(instance, script, progress);
+                    File.AppendAllText(InstalledPath, hash + "\n");
+                }
 
-            var remote = Path.Combine(AppContext.BaseDirectory, "remote", "install.py");
-            progress(-1, "Preparing Remote");
-            if (!File.Exists(remote) || Output(PythonPath, "-s", remote) == null)
-                throw new LauncherException("Remote setup failed. Check your internet connection and try Launch again.");
+                var remote = Path.Combine(AppContext.BaseDirectory, "remote", "install.py");
+                progress(-1, "Preparing Remote");
+                if (!File.Exists(remote) || Output(PythonPath, "-s", remote) == null)
+                    throw new LauncherException("Remote setup failed. Check your internet connection and try Launch again.");
+            }
+            catch when (replacing)
+            {
+                DeleteFolder(EnvironmentPath);
+                Directory.Move(ReplacedPath, EnvironmentPath);
+                throw;
+            }
+            FinishReplacing();
             return PythonPath;
         }
 

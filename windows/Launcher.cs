@@ -27,6 +27,12 @@ namespace FuzzyMacroLauncher
         public LauncherException(string message) : base(message) { }
     }
 
+    // A downloaded environment that doesn't run on this PC. Downloading it again wouldn't help.
+    class BrokenEnvironmentException : LauncherException
+    {
+        public BrokenEnvironmentException() : base("The new Python environment doesn't work on this PC, so the launcher kept the current one.") { }
+    }
+
     class Release
     {
         public string Tag;
@@ -1978,8 +1984,9 @@ namespace FuzzyMacroLauncher
         #region Manifest and releases
 
         // The newest runtimes.json, or the last one fetched when offline. FUZZY_LAUNCHER_MANIFEST points
-        // at another URL or file, for testing runtimes before they're published.
-        Dictionary<string, object> Manifest()
+        // at another URL or file, for testing runtimes before they're published. newest refuses the one kept for
+        // offline use.
+        Dictionary<string, object> Manifest(bool newest = false)
         {
             var cache = Path.Combine(Root, "runtimes.json");
             var source = Environment.GetEnvironmentVariable("FUZZY_LAUNCHER_MANIFEST") ?? ManifestUrl;
@@ -1996,7 +2003,7 @@ namespace FuzzyMacroLauncher
             catch (LauncherException) { }
             catch (IOException) { }
             catch (ArgumentException) { }
-            var cached = ReadJson(cache) as Dictionary<string, object>;
+            var cached = newest ? null : ReadJson(cache) as Dictionary<string, object>;
             if (cached == null) throw new LauncherException("Couldn't reach GitHub. Check your internet connection.");
             return cached;
         }
@@ -2241,8 +2248,232 @@ namespace FuzzyMacroLauncher
             File.WriteAllText(shippedPath, string.Join("\n", files));
         }
 
-        // Python from fuzzy-macro-env, downloaded when there is none. replaceEnvironment sends the current one
-        // to the Recycle Bin first. addon is set when the version needs that folder on PYTHONPATH.
+        // Called before fuzzy-macro-env is replaced. The window stops the Remote bridge, which runs from it.
+        public Action ReleaseEnvironment;
+
+        // Where the environment being replaced stays until the new one is in its place.
+        static readonly string ReplacedPath = EnvironmentPath + ".replaced";
+
+        // home is where the environment's python.exe is, which Scripts\python.exe starts. Python ignores the
+        // runtime line, which says which one it is. A venv made by Python or install_dependencies.bat has another
+        // home and no such line.
+        static void WriteConfig(string folder, string home, string id)
+        {
+            File.WriteAllText(Path.Combine(folder, "pyvenv.cfg"), "home = " + home + "\ninclude-system-site-packages = false\nruntime = " + id + "\n");
+        }
+
+        // The runtimes.json id of the environment the launcher installed, or "" when an older launcher did, which
+        // didn't note it. null when there's none or something else made it.
+        static string InstalledRuntime()
+        {
+            string home = null, id = "";
+            try
+            {
+                // A link means the user keeps the environment somewhere else.
+                if ((File.GetAttributes(EnvironmentPath) & FileAttributes.ReparsePoint) != 0) return null;
+                foreach (var line in File.ReadAllLines(Path.Combine(EnvironmentPath, "pyvenv.cfg")))
+                {
+                    var parts = line.Split(new[] { '=' }, 2);
+                    if (parts.Length != 2) continue;
+                    if (parts[0].Trim() == "home") home = parts[1].Trim();
+                    if (parts[0].Trim() == "runtime") id = parts[1].Trim();
+                }
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            return string.Equals(home, EnvironmentPath, StringComparison.OrdinalIgnoreCase) ? id : null;
+        }
+
+        static bool EnvironmentInUse()
+        {
+            foreach (var process in Process.GetProcesses())
+            {
+                using (process)
+                {
+                    try
+                    {
+                        if (process.MainModule.FileName.StartsWith(EnvironmentPath + "\\", StringComparison.OrdinalIgnoreCase)) return true;
+                    }
+                    // Windows' own programs, and ones that just closed.
+                    catch (Win32Exception) { }
+                    catch (InvalidOperationException) { }
+                }
+            }
+            return false;
+        }
+
+        // Programs that were just closed get a few seconds to end.
+        void RequireEnvironmentFree()
+        {
+            if (ReleaseEnvironment != null) ReleaseEnvironment();
+            for (var tries = 0; EnvironmentInUse(); tries++)
+            {
+                if (tries == 20) throw new LauncherException("The Python environment is in use. Close every copy of Fuzzy Macro and try again.");
+                System.Threading.Thread.Sleep(500);
+            }
+        }
+
+        // An antivirus can hold new files for a moment.
+        static void MoveFolder(string from, string to)
+        {
+            for (var tries = 0; ; tries++)
+            {
+                try
+                {
+                    Directory.Move(from, to);
+                    return;
+                }
+                catch (IOException) when (tries < 10) { }
+                catch (UnauthorizedAccessException) when (tries < 10) { }
+                System.Threading.Thread.Sleep(500);
+            }
+        }
+
+        // Finishes a replacement that was cut off: puts the environment back, or recycles the one that was replaced.
+        static void FinishReplacing()
+        {
+            if (!Directory.Exists(ReplacedPath)) return;
+            try
+            {
+                if (Directory.Exists(EnvironmentPath)) RecycleFolder(ReplacedPath);
+                else MoveFolder(ReplacedPath, EnvironmentPath);
+            }
+            // The next one tries again.
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (OperationCanceledException) { }
+        }
+
+        // Downloads the runtime as fuzzy-macro-env. One that's already there stays in place until the new one is
+        // ready, then goes to the Recycle Bin. One that works isn't replaced by one that doesn't.
+        void InstallEnvironment(Dictionary<string, object> runtime, Progress progress)
+        {
+            FinishReplacing();
+            var id = (string)runtime["id"];
+            var fresh = EnvironmentPath + ".new";
+            bool replacing = Directory.Exists(EnvironmentPath);
+            if (replacing)
+            {
+                if (Directory.Exists(ReplacedPath))
+                    throw new LauncherException("The launcher couldn't move “" + ReplacedPath + "” to the Recycle Bin. Delete it and try again.");
+                RequireEnvironmentFree();
+            }
+            DeleteFolder(fresh);
+            try
+            {
+                Fetch(runtime, fresh, "Downloading Python and libraries", progress);
+                if (replacing)
+                {
+                    WriteConfig(fresh, fresh, id);
+                    var python = Path.Combine(fresh, "Scripts", "python.exe");
+                    progress(-1, "Checking the new environment");
+                    if (!LibrariesLoad(python) && LibrariesLoad(Path.Combine(EnvironmentPath, "Scripts", "python.exe")))
+                        throw new BrokenEnvironmentException();
+                    SetUpRemote(python, progress);
+                    RequireEnvironmentFree();
+                }
+                WriteConfig(fresh, EnvironmentPath, id);
+                progress(-1, "Installing files");
+                if (replacing) MoveFolder(EnvironmentPath, ReplacedPath);
+                try { MoveFolder(fresh, EnvironmentPath); }
+                catch
+                {
+                    if (replacing) MoveFolder(ReplacedPath, EnvironmentPath);
+                    throw;
+                }
+            }
+            finally
+            {
+                DeleteFolder(fresh);
+            }
+            FinishReplacing();
+        }
+
+        static bool LibrariesLoad(string python)
+        {
+            return File.Exists(python) && Output(python, "-I -c \"import cv2, numpy, eel, gevent, mss, pynput, onnxruntime\"") != null;
+        }
+
+        void SetUpRemote(string python, Progress progress)
+        {
+            var installer = Path.Combine(RemoteFolder(), "install.py");
+            progress(-1, "Preparing Remote");
+            if (!File.Exists(installer) || Output(python, "-s \"" + installer + "\"") == null)
+                throw new LauncherException("Remote setup failed. Check your internet connection and try Launch again.");
+        }
+
+        // Whether this version of the launcher still has to look for newer environments.
+        public bool EnvironmentsPending
+        {
+            get
+            {
+                object version;
+                return !Settings().TryGetValue("environmentsVersion", out version) || version as string != LauncherVersion;
+            }
+        }
+
+        public void SetEnvironmentsUpdated()
+        {
+            lock (SyncLock)
+            {
+                var settings = Settings();
+                settings["environmentsVersion"] = LauncherVersion;
+                SaveSettings(settings);
+            }
+        }
+
+        // Replaces the environment and add-ons the launcher installed when runtimes.json has newer ones. One that
+        // install_dependencies.bat or the user made is left alone. Returns whether anything changed. Throws when it
+        // couldn't finish, which leaves what's installed working.
+        public bool UpdateEnvironments(Progress progress)
+        {
+            FinishReplacing();
+            if (!Directory.Exists(EnvironmentPath) && Directory.Exists(ReplacedPath))
+                throw new LauncherException("The launcher couldn't put “" + ReplacedPath + "” back. Rename it to fuzzy-macro-env.");
+            var installed = InstalledRuntime();
+            var addonsPath = Path.Combine(Root, "addons");
+            var folders = Directory.GetDirectories(addonsPath).Where(path => !path.EndsWith(".partial")).ToList();
+            if (installed == null && folders.Count == 0) return false;
+
+            progress(-1, "Checking for updates");
+            var platforms = Manifest(true)["platforms"] as Dictionary<string, object>;
+            object entry, list;
+            var platform = platforms != null && platforms.TryGetValue(Platform, out entry) ? entry as Dictionary<string, object> : null;
+            if (platform == null) return false;
+            var runtime = (Dictionary<string, object>)platform["runtime"];
+            var addons = platform.TryGetValue("addons", out list) && list is object[]
+                ? ((object[])list).OfType<Dictionary<string, object>>().ToList() : new List<Dictionary<string, object>>();
+            bool replace = installed != null && installed != (string)runtime["id"] && runtime.ContainsKey("url");
+            // An id ends in a number that goes up with each build.
+            Func<string, string> kind = id => Regex.Replace(id, @"-\d+$", "");
+            var old = folders.Where(path => addons.Any(addon => kind((string)addon["id"]) == kind(Path.GetFileName(path)))
+                && !addons.Any(addon => (string)addon["id"] == Path.GetFileName(path))).ToList();
+            if (!replace && old.Count == 0) return false;
+
+            var instances = Instances();
+            foreach (var instance in instances) RequireKeepRunningOff(instance);
+            if (replace) InstallEnvironment(runtime, progress);
+            foreach (var path in old)
+            {
+                var addon = addons.First(a => kind((string)a["id"]) == kind(Path.GetFileName(path)));
+                var folder = Path.Combine(addonsPath, (string)addon["id"]);
+                // Launching downloads one that isn't needed yet.
+                if (!Directory.Exists(folder) && addon.ContainsKey("url") && instances.Any(i => i.Version != null && Needs(addon, i.Version)))
+                    Fetch(addon, folder, "Downloading libraries for older versions", progress);
+                RecycleFolder(path);
+            }
+            return true;
+        }
+
+        // Whether a version of Fuzzy Macro is one the add-on is for.
+        static bool Needs(Dictionary<string, object> addon, string version)
+        {
+            return Versions.Compare(version, (string)addon["through"]) <= 0
+                && (!addon.ContainsKey("from") || Versions.Compare(version, (string)addon["from"]) >= 0);
+        }
+
+        // Python from fuzzy-macro-env, downloaded when there is none. replaceEnvironment downloads a new one and
+        // sends the current one to the Recycle Bin. addon is set when the version needs that folder on PYTHONPATH.
         public string PythonFor(Instance instance, bool replaceEnvironment, Progress progress, out string addon)
         {
             addon = null;
@@ -2254,28 +2485,23 @@ namespace FuzzyMacroLauncher
             const string broken = "The Python environment in your user folder (fuzzy-macro-env) doesn't work. Repair replaces it.";
 
             var python = Path.Combine(EnvironmentPath, "Scripts", "python.exe");
+            FinishReplacing();
             if (replaceEnvironment)
             {
                 foreach (var other in Instances()) RequireKeepRunningOff(other);
-                if (Directory.Exists(EnvironmentPath)) RecycleFolder(EnvironmentPath);
             }
-            if (!Directory.Exists(EnvironmentPath))
+            if (replaceEnvironment || !Directory.Exists(EnvironmentPath))
             {
                 var runtime = (Dictionary<string, object>)platform["runtime"];
                 if (!runtime.ContainsKey("url")) throw new LauncherException(notReady);
-                Fetch(runtime, EnvironmentPath, "Downloading Python and libraries", progress);
-                // Scripts\python.exe starts the python.exe in home.
-                File.WriteAllText(Path.Combine(EnvironmentPath, "pyvenv.cfg"), "home = " + EnvironmentPath + "\ninclude-system-site-packages = false\n");
+                InstallEnvironment(runtime, progress);
             }
             else if (!File.Exists(python))
             {
                 throw new LauncherException(broken);
             }
 
-            var installer = Path.Combine(RemoteFolder(), "install.py");
-            progress(-1, "Preparing Remote");
-            if (!File.Exists(installer) || Output(python, "-s \"" + installer + "\"") == null)
-                throw new LauncherException("Remote setup failed. Check your internet connection and try Launch again.");
+            SetUpRemote(python, progress);
 
             // Older versions need extra libraries on PYTHONPATH. An environment set up for such a version can have
             // them already, which the module check finds.
@@ -2284,8 +2510,7 @@ namespace FuzzyMacroLauncher
             var folders = new List<string>();
             foreach (var entry in ((object[])addons).OfType<Dictionary<string, object>>())
             {
-                if (Versions.Compare(version, (string)entry["through"]) > 0) continue;
-                if (entry.ContainsKey("from") && Versions.Compare(version, (string)entry["from"]) < 0) continue;
+                if (!Needs(entry, version)) continue;
                 var module = entry.ContainsKey("module") ? (string)entry["module"] : "easyocr";
                 var found = Output(python, "-s -c \"import importlib.util, sys; print('%d.%d' % sys.version_info[:2], importlib.util.find_spec('" + module + "') is not None)\"");
                 var parts = (found ?? "").Trim().Split(' ');

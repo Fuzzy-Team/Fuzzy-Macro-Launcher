@@ -2,7 +2,7 @@
 
 Installs and runs Fuzzy Macro without setting up Python by hand. Make an instance, pick a version, press Launch. Each instance has its own settings and profiles, so you can keep several versions side by side.
 
-Every instance uses `fuzzy-macro-env` in your home folder, the same Python environment `run_macro` uses. If you already have one, the launcher uses it. If not, it downloads one, and `run_macro` works with it too.
+Every instance uses `fuzzy-macro-env` in your home folder, the same Python environment `run_macro` uses. If you already have one, the launcher uses it. If not, it downloads one, and `run_macro` works with it too. After the launcher updates, it replaces an environment it downloaded when there's a newer one, and the old one goes to the Trash or Recycle Bin. It waits while a macro is open or Keep Running is on, and leaves an environment you set up with `install_dependencies` alone. On Linux, the macro's own `install_dependencies.sh` makes the environment instead, and runs again when a version of the macro brings a different one.
 
 On a Mac, each launch sets the main display to the sRGB color profile and switches the keyboard to ABC, which the macro needs. They stay that way after it closes.
 

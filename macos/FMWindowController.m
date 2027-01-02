@@ -195,6 +195,10 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     unsigned long long _birth;
     BOOL _checkedRun;
     NSTask *_remoteMonitor;
+    // Whether the Python environment still has to be updated for this version of the launcher, and whether it's
+    // being replaced now, which keeps the Remote bridge closed.
+    BOOL _environmentsPending;
+    BOOL _updatingEnvironments, _replacingEnvironment;
     // The last macro update asked for from the Remote dashboard: folder, state (updating, updated or failed) and
     // version. _sharedUpdates is what the Remote bridge was last told.
     NSDictionary *_remoteUpdate, *_sharedUpdates;
@@ -227,6 +231,8 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     // Scheduled runs: the minute last checked, like 23:00, and the instance whose start is due this minute.
     NSString *_scheduleMinute;
     NSString *_scheduleDue;
+    // Whether _scheduleDue came due while the environment updated, so it waits past its minute.
+    BOOL _scheduleWaits;
     // Why the next run starts and how the running one was asked to close, for the run history. nil is you.
     NSString *_startReason;
     NSString *_stopReason;
@@ -269,6 +275,9 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
         _usageRows = [NSMutableArray array];
         // The login item names where the app is, which changes if the app moves.
         if (_launcher.opensAtLogin) _launcher.opensAtLogin = YES;
+        __weak FMWindowController *weakSelf = self;
+        _launcher.releaseEnvironment = ^{ dispatch_sync(dispatch_get_main_queue(), ^{ [weakSelf stopRemoteMonitor]; }); };
+        _environmentsPending = _launcher.environmentsPending;
         // Follows the log as the macro writes it, and notices when the macro's window opens.
         [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
         NSNotificationCenter *apps = [NSWorkspace sharedWorkspace].notificationCenter;
@@ -833,6 +842,7 @@ static FMRelease *FMNewerRelease(NSArray<FMRelease *> *releases, FMInstance *ins
         BOOL ok = work(progress, &error);
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_busy = NO;
+            self->_replacingEnvironment = NO;
             [self->_progress stopAnimation:nil];
             [self setStatus:nil];
             if (!ok && error) [self alert:@"Something went wrong" info:error.localizedDescription];
@@ -1633,6 +1643,39 @@ static BOOL FMIsCommitHash(NSString *text) {
     }];
 }
 
+// After the launcher updated: brings the Python environment it installed up to date, once nothing else is going
+// on. When it can't, the next start tries again.
+- (void)updateEnvironments {
+    // A dialog over the window could start something else meanwhile.
+    if (!_environmentsPending || _busy || _task || self.window.attachedSheet || NSApp.modalWindow) return;
+    // A macro that stopped with an error is started again first.
+    if (_crashes.count && -[_crashes.lastObject timeIntervalSinceNow] < 15) return;
+    _environmentsPending = NO;
+    _updatingEnvironments = YES;
+    __block BOOL changed = NO;
+    __block NSError *problem = nil;
+    [self work:^BOOL(FMProgress progress, NSError **error) {
+        BOOL replaced = NO;
+        NSError *failure = nil;
+        if (![self->_launcher updateEnvironmentsChanged:&replaced progress:progress error:&failure]) problem = failure ?: FMError(@"Something went wrong.");
+        changed = replaced;
+        return YES;
+    } done:^(BOOL ok) {
+        self->_updatingEnvironments = NO;
+        BOOL broken = problem.code == FMBrokenEnvironment && [problem.domain isEqualToString:@"FuzzyMacroLauncher"];
+        if (!problem || broken) [self->_launcher setEnvironmentsUpdated];
+        if (broken) [self setStatus:problem.localizedDescription];
+        else if (problem) [self setStatus:[@"The Python environment wasn't updated. " stringByAppendingString:problem.localizedDescription]];
+        else if (changed) [self setStatus:@"Updated the Python environment."];
+    }];
+}
+
+// The Remote bridge runs from the Python environment, so it can't be open while that's replaced.
+- (void)stopRemoteMonitor {
+    _replacingEnvironment = YES;
+    if (_remoteMonitor.running) [_remoteMonitor terminate];
+}
+
 // The whole log file, not just the end the window shows.
 - (void)copyLog:(id)sender {
     NSData *data = [NSData dataWithContentsOfFile:[self selected].logPath];
@@ -2420,7 +2463,7 @@ static BOOL FMIsCommitHash(NSString *text) {
 // Starts and closes instances at their scheduled times. Opening the launcher during a scheduled run starts it.
 - (void)runSchedules {
     NSString *python = [NSHomeDirectory() stringByAppendingPathComponent:@"fuzzy-macro-env/bin/python"];
-    if (!_remoteMonitor.running && [[NSFileManager defaultManager] isExecutableFileAtPath:python]) {
+    if (!_replacingEnvironment && !_remoteMonitor.running && [[NSFileManager defaultManager] isExecutableFileAtPath:python]) {
         _remoteMonitor = [NSTask new];
         _remoteMonitor.launchPath = python;
         _remoteMonitor.arguments = @[@"-I", [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"remote/fuzzy_remote.py"], [_launcher.root stringByAppendingPathComponent:@"instances"], @"--monitor", [NSString stringWithFormat:@"%d", getpid()]];
@@ -2434,7 +2477,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     if (![minute isEqualToString:_scheduleMinute]) {
         BOOL first = !_scheduleMinute;
         _scheduleMinute = minute;
-        _scheduleDue = nil;
+        if (!_scheduleWaits) _scheduleDue = nil;
         for (FMInstance *instance in _instances) {
             if (!instance.scheduleStart) continue;
             BOOL runs = _task && [_runningFolder isEqualToString:instance.folder];
@@ -2447,10 +2490,18 @@ static BOOL FMIsCommitHash(NSString *text) {
             }
         }
     }
-    // A busy launcher gets until the end of the minute.
+    // A busy launcher gets until the end of the minute, or longer when it's updating the environment.
     FMInstance *instance = _scheduleDue ? [self instanceInFolder:_scheduleDue] : nil;
+    _scheduleWaits = instance && (_scheduleWaits || _updatingEnvironments);
     if (!instance || _busy) return;
+    BOOL waited = _scheduleWaits;
     _scheduleDue = nil;
+    _scheduleWaits = NO;
+    // The run can be over by now, or the schedule turned off.
+    if (waited && (!instance.scheduleStart || !FMInSchedule(minute, instance.scheduleStart, instance.scheduleStop))) {
+        [self notify:[NSString stringWithFormat:@"“%@” didn't start on schedule", instance.name] body:@"The launcher was updating the Python environment."];
+        return;
+    }
     if (_task && [_runningFolder isEqualToString:instance.folder]) return;
     NSString *problem = [self launchFromOutside:instance autostart:YES reason:@"schedule" update:instance.scheduleUpdate];
     if (problem) [self notify:[NSString stringWithFormat:@"“%@” didn't start on schedule", instance.name] body:problem];
@@ -2704,11 +2755,13 @@ static BOOL FMIsCommitHash(NSString *text) {
     [self readMacroState];
     [self measureUsage];
     [self runSchedules];
+    [self updateEnvironments];
     [self shareUpdates];
     if (-[_updatesCheckedAt timeIntervalSinceNow] > 6 * 3600) {
         _updatesCheckedAt = [NSDate date];
         [self checkForUpdates];
         [self checkLauncher:NO];
+        _environmentsPending = _launcher.environmentsPending;
     }
     if (!_setup.hidden) [_setup refreshPermissions];
 }

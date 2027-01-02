@@ -16,7 +16,8 @@ puts it on PYTHONPATH for those versions, when ~/fuzzy-macro-env can't import th
 from runtimes.json.
 
 The library lists copy the macro's install_dependencies scripts. A changed runtime or add-on needs a
-new id, since the launcher keeps each id it has downloaded.
+new id, with a higher number at its end: launchers replace the ones they installed that have another
+id after they update.
 
 The archive lands in dist/, and its size and SHA-256 are written into runtimes.json. Upload it to
 the "runtimes" release, then commit runtimes.json.
