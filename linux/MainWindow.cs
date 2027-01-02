@@ -289,7 +289,8 @@ namespace FuzzyMacroLauncher
             {
                 SetStatus("Links can't reach the launcher: " + e.Message);
             }
-            FindExisting();
+            // A launch from a link or at sign-in has something else to do, so it doesn't ask.
+            FindExisting(startLink == null && !atLogin);
             CheckForUpdates();
             CheckLauncher();
             ticker.Start();
@@ -1292,17 +1293,38 @@ namespace FuzzyMacroLauncher
         }
 
         // Fuzzy Macro folders already on this computer show up on their own, once each.
-        async void FindExisting()
+        async void FindExisting(bool offer)
         {
             var found = await Task.Run(() =>
             {
                 try { return launcher.FindInstallations(); }
                 catch (Exception) { return new List<string>(); }
             });
-            if (found.Count == 0) return;
+            if (found.Count == 0)
+            {
+                if (offer) OfferInstall();
+                return;
+            }
+            FinishSetup();
             var added = launcher.AdoptInstallations(found);
             Reload(Selected != null ? Selected.Folder : added[0].Folder);
             SetStatus(added.Count == 1 ? "Found a Fuzzy Macro on this computer and added it." : "Found " + added.Count + " copies of Fuzzy Macro on this computer and added them.");
+        }
+
+        // Asks once, on the first run, when there's no Fuzzy Macro on this computer to add.
+        async void OfferInstall()
+        {
+            // Not over another dialog, or while something else is going on. The next start asks instead.
+            if (busy || !IsVisible || OwnedWindows.Count > 0 || launcher.BoolSetting("setupDone", false)) return;
+            FinishSetup();
+            if (launcher.Instances().Count > 0) return;
+            if (await Dialogs.Choose(this, "Install Fuzzy Macro?", "The launcher didn't find Fuzzy Macro on this computer. It can install it, or you can choose Not Now and use Add Existing for a copy you already have.",
+                null, "Install", "Not Now") == 0) NewInstance();
+        }
+
+        void FinishSetup()
+        {
+            if (!launcher.BoolSetting("setupDone", false)) launcher.SetBoolSetting("setupDone", true);
         }
 
         async void AddExisting()

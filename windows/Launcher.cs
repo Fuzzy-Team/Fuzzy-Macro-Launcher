@@ -227,8 +227,17 @@ namespace FuzzyMacroLauncher
         public Launcher()
         {
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-            // The copy an update replaced can only be deleted once that launcher has quit.
-            try { File.Delete(System.Reflection.Assembly.GetExecutingAssembly().Location + ".old"); }
+            // The copies updates replaced can only be deleted once those launchers have quit.
+            var exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            try
+            {
+                foreach (var old in Directory.GetFiles(Path.GetDirectoryName(exe), Path.GetFileName(exe) + "*.old"))
+                {
+                    try { File.Delete(old); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             foreach (var folder in new[] { "instances", "addons", "downloads" }) Directory.CreateDirectory(Path.Combine(Root, folder));
@@ -591,18 +600,6 @@ namespace FuzzyMacroLauncher
             }
         }
 
-        // True when Remote is paired or configured with remote controls enabled.
-        public bool RemoteControlsEnabled()
-        {
-            var access = Path.Combine(InstancesPath, "remote-access.json");
-            var computer = Path.Combine(InstancesPath, "remote-computer-id");
-            if (!File.Exists(access) && !File.Exists(computer)) return false;
-            var data = ReadJson(access) as Dictionary<string, object>;
-            if (data == null) return File.Exists(computer);
-            object controls;
-            return data.TryGetValue("controls", out controls) && (object.Equals(controls, true) || object.Equals(controls, 1));
-        }
-
         string remoteFolder;
 
         // The folder with the Remote bridge. Self-updates replace only the executable, so it carries the bridge inside
@@ -701,49 +698,18 @@ namespace FuzzyMacroLauncher
             + "    <Priority>7</Priority>\r\n"
             + "  </Settings>\r\n";
 
-        static bool SetStartupTask(bool on)
+        static bool DeleteStartupTask()
         {
-            if (!on) return RunSchtasks("/Delete /TN \"" + StartupTaskName + "\" /F");
+            return RunSchtasks("/Delete /TN \"" + StartupTaskName + "\" /F");
+        }
 
-            string user;
-            using (var identity = WindowsIdentity.GetCurrent()) user = SecurityElement.Escape(identity.Name);
-            var exe = SecurityElement.Escape(ExePath);
-            var xml = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
-                + "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n"
-                + "  <Triggers>\r\n"
-                + "    <LogonTrigger>\r\n"
-                + "      <Enabled>true</Enabled>\r\n"
-                + "      <UserId>" + user + "</UserId>\r\n"
-                + "    </LogonTrigger>\r\n"
-                + "  </Triggers>\r\n"
-                + "  <Principals>\r\n"
-                + "    <Principal id=\"Author\">\r\n"
-                + "      <UserId>" + user + "</UserId>\r\n"
-                + "      <LogonType>InteractiveToken</LogonType>\r\n"
-                + "      <RunLevel>HighestAvailable</RunLevel>\r\n"
-                + "    </Principal>\r\n"
-                + "  </Principals>\r\n"
-                + TaskSettings
-                + "  <Actions Context=\"Author\">\r\n"
-                + "    <Exec>\r\n"
-                + "      <Command>" + exe + "</Command>\r\n"
-                + "      <Arguments>--login</Arguments>\r\n"
-                + "    </Exec>\r\n"
-                + "  </Actions>\r\n"
-                + "</Task>\r\n";
-            var path = Path.Combine(Path.GetTempPath(), "fuzzy-startup-" + Guid.NewGuid().ToString("N") + ".xml");
-            try
+        static string RunCommand { get { return "\"" + ExePath + "\" --login"; } }
+
+        static object SavedRunCommand()
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
             {
-                File.WriteAllText(path, xml, Encoding.Unicode);
-                return RunSchtasks("/Create /TN \"" + StartupTaskName + "\" /XML \"" + path + "\" /F");
-            }
-            catch (IOException) { return false; }
-            catch (UnauthorizedAccessException) { return false; }
-            finally
-            {
-                try { File.Delete(path); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                return key == null ? null : key.GetValue(StartupTaskName);
             }
         }
 
@@ -753,7 +719,7 @@ namespace FuzzyMacroLauncher
             {
                 using (var key = Registry.CurrentUser.CreateSubKey(RunKey))
                 {
-                    if (on) key.SetValue(StartupTaskName, "\"" + ExePath + "\" --login");
+                    if (on) key.SetValue(StartupTaskName, RunCommand);
                     else key.DeleteValue(StartupTaskName, false);
                 }
             }
@@ -762,34 +728,27 @@ namespace FuzzyMacroLauncher
             catch (IOException) { }
         }
 
-        // Whether the launcher opens when Windows starts. Elevated runs use Task Scheduler so login starts stay
-        // elevated without a UAC prompt; unelevated runs fall back to HKCU Run.
+        // Whether the launcher opens when Windows starts. Older launchers that ran as administrator used
+        // Task Scheduler instead of HKCU Run. Their task starts this one as administrator too, so turning it on,
+        // which every start does while it's on, replaces the task. Only an administrator may delete it.
         public bool OpensAtLogin
         {
             get
             {
-                using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
-                {
-                    if (key != null && key.GetValue(StartupTaskName) != null) return true;
-                }
-                return HasStartupTask();
+                return SavedRunCommand() != null || HasStartupTask();
             }
             set
             {
                 if (value)
                 {
-                    if (IsElevated && SetStartupTask(true))
-                    {
-                        SetRunValue(false);
-                        return;
-                    }
-                    if (HasStartupTask()) return;
                     SetRunValue(true);
+                    // The task goes only once its replacement is saved, and with both the launcher would start twice.
+                    if (RunCommand.Equals(SavedRunCommand()) && HasStartupTask() && !DeleteStartupTask()) SetRunValue(false);
                 }
                 else
                 {
                     SetRunValue(false);
-                    if (HasStartupTask() && !SetStartupTask(false) && !IsElevated)
+                    if (HasStartupTask() && !DeleteStartupTask() && !IsElevated)
                     {
                         try
                         {
@@ -904,15 +863,14 @@ namespace FuzzyMacroLauncher
             var script = Path.Combine(instance.MacroPath, "run_macro.bat");
             if (!File.Exists(script)) throw new LauncherException("This instance has no Fuzzy Macro installed yet. Install one before keeping it running.");
             string complaint;
-            // The highest run level lets run_macro.bat skip its administrator prompt. Windows refuses it to a
-            // launcher that isn't running as administrator, and the script then asks at sign-in as it does when
+            // Keep Running never asks Task Scheduler for administrator rights. Older Fuzzy Macro versions whose
+            // run_macro.bat wants those rights will show the same UAC prompt at sign-in that they show when
             // double-clicked.
-            if (CreateKeepRunningTask(task, script, instance.MacroPath, "HighestAvailable", out complaint)
-                || CreateKeepRunningTask(task, script, instance.MacroPath, "LeastPrivilege", out complaint)) return;
+            if (CreateKeepRunningTask(task, script, instance.MacroPath, out complaint)) return;
             throw new LauncherException("Windows couldn't schedule the task that starts “" + instance.Name + "” at sign-in. " + complaint);
         }
 
-        static bool CreateKeepRunningTask(string task, string script, string workingFolder, string runLevel, out string complaint)
+        static bool CreateKeepRunningTask(string task, string script, string workingFolder, out string complaint)
         {
             string user;
             using (var identity = WindowsIdentity.GetCurrent()) user = SecurityElement.Escape(identity.Name);
@@ -928,7 +886,7 @@ namespace FuzzyMacroLauncher
                 + "    <Principal id=\"Author\">\r\n"
                 + "      <UserId>" + user + "</UserId>\r\n"
                 + "      <LogonType>InteractiveToken</LogonType>\r\n"
-                + "      <RunLevel>" + runLevel + "</RunLevel>\r\n"
+                + "      <RunLevel>LeastPrivilege</RunLevel>\r\n"
                 + "    </Principal>\r\n"
                 + "  </Principals>\r\n"
                 + TaskSettings
@@ -977,6 +935,65 @@ namespace FuzzyMacroLauncher
         #endregion
 
         #region Network and files
+
+        // Zip names the launcher will unpack: relative, no parent-directory pieces, no drive letters.
+        static bool ZipNameSafe(string name)
+        {
+            if (string.IsNullOrEmpty(name) || name.IndexOf('\0') >= 0) return false;
+            var normalized = name.Replace('/', '\\');
+            if (Path.IsPathRooted(normalized) || normalized.IndexOf(':') >= 0) return false;
+            foreach (var part in normalized.Split(new[] { '\\' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (part == "..") return false;
+            }
+            return true;
+        }
+
+        static bool PathInside(string root, string path)
+        {
+            var prefix = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(path, root, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // After unpack, a reparse point would let later reads leave the folder. Fuzzy Macro zips don't need them.
+        static void RejectReparsePoints(string folder)
+        {
+            foreach (var path in Directory.GetFileSystemEntries(folder, "*", SearchOption.AllDirectories))
+            {
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException("That zip holds a link the launcher won't unpack.");
+            }
+        }
+
+        // Unpacks entry by entry so a name with ".." or an absolute path never lands outside folder.
+        // .NET Framework 4.8's ExtractToDirectory does not refuse those names.
+        static void ExtractZipSafely(string zipPath, string folder)
+        {
+            Directory.CreateDirectory(folder);
+            var root = Path.GetFullPath(folder);
+            using (var zip = ZipFile.OpenRead(zipPath))
+            {
+                foreach (var entry in zip.Entries)
+                {
+                    var relative = (entry.FullName ?? "").Replace('/', '\\');
+                    if (!ZipNameSafe(relative))
+                        throw new InvalidDataException("That zip holds a path the launcher won't unpack.");
+                    var target = Path.GetFullPath(Path.Combine(root, relative));
+                    if (!PathInside(root, target))
+                        throw new InvalidDataException("That zip holds a path the launcher won't unpack.");
+                    if (string.IsNullOrEmpty(entry.Name))
+                    {
+                        Directory.CreateDirectory(target);
+                        continue;
+                    }
+                    var parent = Path.GetDirectoryName(target);
+                    if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                    entry.ExtractToFile(target, true);
+                }
+            }
+            RejectReparsePoints(folder);
+        }
 
         // What a refused request says. GitHub answers 403 or 429 once an internet connection has used up its requests.
         static LauncherException StatusError(HttpWebResponse response)
@@ -1442,7 +1459,7 @@ namespace FuzzyMacroLauncher
             const string notBackup = "That zip isn't a backup of Fuzzy Macro.";
             try
             {
-                try { ZipFile.ExtractToDirectory(zipPath, folder); }
+                try { ExtractZipSafely(zipPath, folder); }
                 catch (Exception e) when (e is InvalidDataException || e is IOException || e is UnauthorizedAccessException || e is NotSupportedException)
                 {
                     throw new LauncherException(notBackup);
@@ -1507,7 +1524,7 @@ namespace FuzzyMacroLauncher
             var folder = Path.Combine(Downloads, Guid.NewGuid().ToString("N"));
             try
             {
-                ZipFile.ExtractToDirectory(zipPath, folder);
+                ExtractZipSafely(zipPath, folder);
             }
             catch (InvalidDataException)
             {
@@ -1799,8 +1816,9 @@ namespace FuzzyMacroLauncher
         }
 
         // Downloads the update and puts it in place of the running launcher. A running program can be renamed
-        // but not overwritten, so the old copy is renamed to .old, which the next start deletes. The caller then
-        // starts the new copy, whose path this returns, and quits.
+        // but not overwritten, so the old copy is renamed to end in .old, which the next start deletes. Each gets
+        // its own name, since one from an earlier update may still be in use. The caller then starts the new copy,
+        // whose path this returns, and quits.
         public string InstallLauncher(LauncherRelease update, Progress progress)
         {
             var exe = System.Reflection.Assembly.GetExecutingAssembly().Location;
@@ -1821,11 +1839,10 @@ namespace FuzzyMacroLauncher
             var unpacked = Path.Combine(Downloads, Guid.NewGuid().ToString("N"));
             try
             {
-                ZipFile.ExtractToDirectory(zip, unpacked);
+                ExtractZipSafely(zip, unpacked);
                 var fresh = Directory.GetFiles(unpacked, "*.exe").FirstOrDefault();
                 if (fresh == null) throw new LauncherException("The download didn't contain the launcher.");
-                var old = exe + ".old";
-                File.Delete(old);
+                var old = exe + "." + Guid.NewGuid().ToString("N") + ".old";
                 File.Move(exe, old);
                 try
                 {
@@ -1992,7 +2009,7 @@ namespace FuzzyMacroLauncher
             var unpacked = Path.Combine(Downloads, Guid.NewGuid().ToString("N"));
             try
             {
-                ZipFile.ExtractToDirectory(zip, unpacked);
+                ExtractZipSafely(zip, unpacked);
                 var top = Directory.GetFileSystemEntries(unpacked);
                 if (top.Length != 1 || !Directory.Exists(top[0])) throw new LauncherException("The download didn't contain Fuzzy Macro.");
                 if (keepPrevious) KeepPreviousOf(instance);
@@ -2204,7 +2221,7 @@ namespace FuzzyMacroLauncher
             DeleteFolder(partial);
             try
             {
-                ZipFile.ExtractToDirectory(archive, partial);
+                ExtractZipSafely(archive, partial);
                 Directory.Move(partial, folder);
             }
             finally

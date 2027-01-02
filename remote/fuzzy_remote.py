@@ -2,6 +2,7 @@
 import argparse
 import base64
 from collections import deque
+from contextlib import contextmanager
 import getpass
 import hashlib
 import json
@@ -18,7 +19,7 @@ import urllib.error
 import urllib.request
 
 SERVICE = "Fuzzy Remote"
-USER_AGENT = "Fuzzy-Remote-Launcher/0.10.0"
+USER_AGENT = "Fuzzy-Remote-Launcher/0.11.2"
 API = "https://api.fuzzymacro.com"
 LOCAL = "http://127.0.0.1:8787"
 STATES = {0: "stopping", 1: "starting", 2: "running", 3: "ready",
@@ -67,8 +68,7 @@ class PairingError(Exception):
     pass
 
 
-def lock_pairing(file):
-    """Hold the file until it closes, so only one pairing runs per folder."""
+def try_lock(file):
     try:
         if sys.platform == "win32":
             import msvcrt
@@ -77,7 +77,13 @@ def lock_pairing(file):
         else:
             import fcntl
             fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
     except OSError:
+        return False
+
+
+def lock_pairing(file):
+    if not try_lock(file):
         raise PairingError("Another pairing is already running. Wait for it to finish and try again.")
 
 
@@ -644,9 +650,14 @@ def execute(gui, msg, seen):
 
 
 def stream_url():
+    import re
     try:
         url = Path("stream_url.txt").read_text().strip()
-        if len(url) < 256 and url.startswith("https://") and ".trycloudflare.com" in url:
+        if len(url) >= 256:
+            return None
+        # One name in front of trycloudflare.com, then the end or a path. Checking the whole text keeps out
+        # lookalikes such as evil.example\.trycloudflare.com, which browsers and urlparse read differently.
+        if re.fullmatch(r"https://[a-z0-9-]+\.trycloudflare\.com(:443)?([/?#][!-\[\]-~]*)?", url, re.IGNORECASE):
             return url
     except (OSError, ValueError):
         pass
@@ -698,6 +709,30 @@ class LiveUpdates:
     def __init__(self):
         self.rows = self.revision = None
         self.check_logs = self.check_stats = 0
+        self.report_path = self.updated = self.totals = None
+
+    def report_summary(self, interactive):
+        # Macro uses the saved report's mtime as its revision. Older versions may
+        # not expose its path, so fall back to their normal payload builder.
+        path = None
+        try:
+            path = interactive.settingsManager.getUserDataPath("hourly_report_stats.pkl")
+            if path == self.report_path:
+                try:
+                    stamp = os.path.getmtime(path)
+                except FileNotFoundError:
+                    stamp = 0
+                if stamp == self.updated:
+                    return self.updated, self.totals
+        except (AttributeError, OSError, TypeError):
+            pass
+        data = interactive.buildReportPayload()
+        updated, totals = data.get("updated", 0), summary(data)
+        if path is not None and (totals is not None or not updated):
+            self.report_path, self.updated, self.totals = path, updated, totals
+        else:
+            self.report_path = None
+        return updated, totals
 
     def collect(self, gui, policy, now):
         update = {}
@@ -710,13 +745,13 @@ class LiveUpdates:
             self.check_stats = now + 30
             try:
                 from modules.reports import interactive
-                data = interactive.buildReportPayload()
+                updated, totals = self.report_summary(interactive)
                 history = interactive.listHistory()
                 revision = ",".join(str(int(stamp)) for stamp in (
-                    data.get("updated", 0) * 1000,
+                    updated * 1000,
                     *[next((entry["start"] for entry in history[key]), 0) for key in ("hours", "sessions")]))
                 if revision != self.revision:
-                    update.update(summary=summary(data), revision=revision)
+                    update.update(summary=totals, revision=revision)
                     self.revision = revision
             except Exception:
                 pass
@@ -786,7 +821,7 @@ def computer_info(instance):
 
 
 def metadata(gui=None):
-    info = {"launcher": "0.10.0", "platform": sys.platform, "update": True}
+    info = {"launcher": "0.11.2", "platform": sys.platform, "update": True}
     if gui:
         info.update(protocol=getattr(gui, "remoteProtocol", 1),
                     video=hasattr(gui, "remoteStreamControl"),
@@ -912,6 +947,29 @@ def serve(gui, sock, seen, instance=None, instances=None, primary=None):
             result = dict(request=msg["request"], ok=allowed and execute(gui, msg, seen))
 
 
+@contextmanager
+def connection(root, instances, active=None):
+    # The server accepts one socket per computer. Competing processes would evict each other.
+    with (root / "remote-connection.lock").open("a+b") as lock:
+        if not try_lock(lock):
+            yield None, None
+            return
+        sock, profiles = computer_socket(root, instances, active)
+        try:
+            yield sock, profiles
+        finally:
+            if sock:
+                sock.close()
+
+
+def reconnect_delay(delay, connected):
+    # A successful upgrade may be followed immediately by a disconnect.
+    if connected is not None and time.monotonic() - connected >= 60:
+        delay = 2
+    time.sleep(delay + random.random())
+    return min(120, delay * 2)
+
+
 def worker(path):
     while not hasattr(getattr(sys.modules.get("gui"), "run", None), "value"):
         time.sleep(1)
@@ -919,24 +977,22 @@ def worker(path):
     seen = deque(maxlen=128)
     delay = 2
     while True:
+        connected = None
         try:
             instance = Path(path).parent
             instances = folders(instance.parent)
-            sock, profiles = computer_socket(instance.parent, instances, instance)
+            with connection(instance.parent, instances, instance) as (sock, profiles):
+                if sock:
+                    connected = time.monotonic()
+                    serve(gui, sock, seen, instance, instances, next(iter(profiles)))
             if not sock:
-                time.sleep(10)
+                time.sleep(2 if profiles is None else 10)
                 continue
-            try:
-                delay = 2
-                serve(gui, sock, seen, instance, instances, next(iter(profiles)))
-            finally:
-                sock.close()
         except Exception as exc:
             if getattr(exc, "code", None) == 403:
                 return
             print("Fuzzy Remote disconnected", type(exc).__name__)
-        time.sleep(delay + random.random())
-        delay = min(120, delay * 2)
+        delay = reconnect_delay(delay, connected)
 
 
 def alive(pid):
@@ -1048,7 +1104,7 @@ def idle_socket(sock, profiles, parent, instances, seen):
     received = time.monotonic()
     while alive(parent) and time.monotonic() - received < 100:
         if folders(instance.parent) != instances or macro_open(instances):
-            return
+            return True
         shown = access(instance), macro_updates(profiles)
         if last_shown != shown:
             sock.send(closed_frame(profiles, **(computer_info(instance) if not sent else {})))
@@ -1062,7 +1118,7 @@ def idle_socket(sock, profiles, parent, instances, seen):
         except websocket.WebSocketTimeoutException:
             continue
         if not data:
-            return
+            return False
         received = time.monotonic()
         if data == "pong":
             continue
@@ -1072,7 +1128,7 @@ def idle_socket(sock, profiles, parent, instances, seen):
         ok, busy = launch_request(msg, profiles, seen)
         sock.send(closed_frame(profiles, request=msg["request"], busy=busy, ok=ok))
         if ok and msg["action"] != "update-macro":
-            return
+            return True
 
 
 def monitor(root, parent):
@@ -1080,25 +1136,30 @@ def monitor(root, parent):
     seen = deque(maxlen=128)
     delay = 2
     while alive(parent):
+        handoff = False
+        connected = None
         try:
             instances = folders(root)
             if not instances or macro_open(instances):
                 time.sleep(2)
                 continue
-            sock, profiles = computer_socket(root, instances)
-            if not sock:
-                time.sleep(5)
-                continue
-            try:
+            with connection(root, instances) as (sock, profiles):
+                if sock:
+                    if macro_open(instances):
+                        delay = 2
+                        continue
+                    connected = time.monotonic()
+                    handoff = idle_socket(sock, profiles, parent, instances, seen)
+            if handoff:
                 delay = 2
-                if not macro_open(instances):
-                    idle_socket(sock, profiles, parent, instances, seen)
-            finally:
-                sock.close()
+                time.sleep(2)
+                continue
+            if not sock:
+                time.sleep(2 if profiles is None else 5)
+                continue
         except Exception as exc:
             print("Fuzzy Remote disconnected", type(exc).__name__)
-            delay = min(120, delay * 2)
-        time.sleep(delay + random.random())
+        delay = reconnect_delay(delay, connected)
 
 
 def attach():
