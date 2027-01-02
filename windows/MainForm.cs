@@ -19,6 +19,10 @@ namespace FuzzyMacroLauncher
     class MainForm : Form
     {
         Process remoteMonitor;
+        // Whether the Python environment still has to be updated for this version of the launcher, and whether it's
+        // being replaced now, which keeps the Remote bridge closed.
+        bool environmentsPending;
+        bool updatingEnvironments, replacingEnvironment;
         // The last macro update asked for from the Remote dashboard: folder, state (updating, updated or failed) and
         // version. null when there's none.
         Dictionary<string, string> remoteUpdate;
@@ -407,12 +411,14 @@ namespace FuzzyMacroLauncher
                 MeasureUsage();
                 if (running != null && recoveredBirth != 0 && UsageMeter.Birth(running.Id) != recoveredBirth) MacroEnded(running);
                 RunSchedules();
+                UpdateEnvironments();
                 ShareUpdates();
                 if ((DateTime.UtcNow - updatesCheckedAt).TotalHours > 6)
                 {
                     updatesCheckedAt = DateTime.UtcNow;
                     CheckForUpdates();
                     CheckLauncher();
+                    environmentsPending = launcher.EnvironmentsPending;
                 }
             };
 
@@ -434,6 +440,8 @@ namespace FuzzyMacroLauncher
             CheckForUpdates();
             CheckLauncher();
             updatesCheckedAt = DateTime.UtcNow;
+            launcher.ReleaseEnvironment = () => Invoke((Action)StopRemoteMonitor);
+            environmentsPending = launcher.EnvironmentsPending;
             ticker.Start();
             if (startLink != null) OpenLink(startLink);
             else if (Environment.GetCommandLineArgs().Contains("--login") && launcher.BoolSetting("stayOpen", false))
@@ -817,6 +825,7 @@ namespace FuzzyMacroLauncher
                 Post(() =>
                 {
                     busy = false;
+                    replacingEnvironment = false;
                     progress.Marquee = false;
                     SetStatus(null);
                     if (error != null) MessageBox.Show(this, error.Message, "Something went wrong", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -1906,6 +1915,42 @@ namespace FuzzyMacroLauncher
             });
         }
 
+        // After the launcher updated: brings the Python environment it installed up to date, once nothing else is going
+        // on. When it can't, the next start tries again.
+        void UpdateEnvironments()
+        {
+            // A dialog over the window could start something else meanwhile.
+            if (!environmentsPending || busy || running != null || (Visible && !CanFocus)) return;
+            // A macro that stopped with an error is started again first.
+            if (crashes.Count > 0 && (DateTime.UtcNow - crashes.Last()).TotalSeconds < 15) return;
+            environmentsPending = false;
+            updatingEnvironments = true;
+            bool changed = false;
+            Exception problem = null;
+            Work(report =>
+            {
+                try { changed = launcher.UpdateEnvironments(report); }
+                catch (Exception e) { problem = e; }
+            }, ok =>
+            {
+                updatingEnvironments = false;
+                if (problem == null || problem is BrokenEnvironmentException) launcher.SetEnvironmentsUpdated();
+                if (problem is BrokenEnvironmentException) SetStatus(problem.Message);
+                else if (problem != null) SetStatus("The Python environment wasn't updated. " + problem.Message);
+                else if (changed) SetStatus("Updated the Python environment.");
+            });
+        }
+
+        // The Remote bridge runs from the Python environment, so it can't be open while that's replaced.
+        void StopRemoteMonitor()
+        {
+            replacingEnvironment = true;
+            if (remoteMonitor == null) return;
+            try { remoteMonitor.Kill(); }
+            catch (InvalidOperationException) { }
+            catch (Win32Exception) { }
+        }
+
         // The whole log file, not just the end the window shows.
         void CopyLog()
         {
@@ -2395,7 +2440,7 @@ namespace FuzzyMacroLauncher
         // Starts and closes instances at their scheduled times. Opening the launcher during a scheduled run starts it.
         void RunSchedules()
         {
-            if (remoteMonitor == null || remoteMonitor.HasExited)
+            if (!replacingEnvironment && (remoteMonitor == null || remoteMonitor.HasExited))
             {
                 var python = Path.Combine(Launcher.EnvironmentPath, "Scripts", "python.exe");
                 if (File.Exists(python))
@@ -2415,7 +2460,8 @@ namespace FuzzyMacroLauncher
             {
                 bool first = scheduleMinute == null;
                 scheduleMinute = minute;
-                scheduleDue = null;
+                // A start that came due while the environment updates waits for it.
+                if (!updatingEnvironments) scheduleDue = null;
                 foreach (var instance in instances)
                 {
                     if (instance.ScheduleStart == null) continue;
