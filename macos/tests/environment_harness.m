@@ -172,11 +172,23 @@ int main(int argc, const char *argv[]) {
         [fm copyItemAtPath:env toPath:[env stringByAppendingString:@".replaced"] error:nil];
         check(update(&changed, &error) && marked() && !leftovers() && trashed(@"fuzzy-macro-env.replaced"), @"one cut off at the end is finished", error.localizedDescription);
 
+        [fm moveItemAtPath:env toPath:[env stringByAppendingString:@".replaced"] error:nil];
+        NSString *parent = env.stringByDeletingLastPathComponent;
+        [fm setAttributes:@{NSFilePosixPermissions: @0555} ofItemAtPath:parent error:nil];
+        BOOL finished = update(&changed, &error);
+        [fm setAttributes:@{NSFilePosixPermissions: @0755} ofItemAtPath:parent error:nil];
+        check(!finished && error, @"one that can't be put back isn't counted as done", nil);
+
         // Repair Environment, and the first launch.
         FMProgress quiet = ^(double fraction, NSString *message) {};
         install(@"/usr/bin", nil);
         publish(bad);
         check(![launcher pythonFor:instance replaceEnvironment:YES addonPath:NULL progress:quiet error:&error] && marked(), @"a repair that can't download keeps the environment", nil);
+        publish(archive(@"test-3", @"broken"));
+        check(![launcher pythonFor:instance replaceEnvironment:YES addonPath:NULL progress:quiet error:&error] && marked() && !leftovers(), @"a repair keeps an environment that works over one that doesn't", nil);
+        [fm createFileAtPath:[env stringByAppendingPathComponent:@"broken"] contents:nil attributes:nil];
+        check([launcher pythonFor:instance replaceEnvironment:YES addonPath:NULL progress:quiet error:&error] && !marked(), @"but replaces one that doesn't work either", error.localizedDescription);
+        install(@"/usr/bin", nil);
         publish(newest);
         error = nil;
         check([launcher pythonFor:instance replaceEnvironment:NO addonPath:NULL progress:quiet error:&error] && marked(), @"launching doesn't replace the environment", error.localizedDescription);

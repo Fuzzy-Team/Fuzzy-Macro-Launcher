@@ -99,6 +99,8 @@ namespace FuzzyMacroLauncher
         int restartToken;
         // Scheduled runs: the minute last checked, like 23:00, and the instance whose start is due this minute.
         string scheduleMinute, scheduleDue;
+        // Whether scheduleDue came due while the environment updated, so it waits past its minute.
+        bool scheduleWaits;
         // Why the next run starts and how the running one was asked to close, for the run history. null is you.
         string startReason, stopReason;
         // The running macro's CPU and memory, measured every 2 seconds, and its recent history for Export Debug.
@@ -2460,8 +2462,7 @@ namespace FuzzyMacroLauncher
             {
                 bool first = scheduleMinute == null;
                 scheduleMinute = minute;
-                // A start that came due while the environment updates waits for it.
-                if (!updatingEnvironments) scheduleDue = null;
+                if (!scheduleWaits) scheduleDue = null;
                 foreach (var instance in instances)
                 {
                     if (instance.ScheduleStart == null) continue;
@@ -2470,10 +2471,19 @@ namespace FuzzyMacroLauncher
                     if (instance.ScheduleStart == minute || (first && InSchedule(minute, instance.ScheduleStart, instance.ScheduleStop))) scheduleDue = instance.Folder;
                 }
             }
-            // A busy launcher gets until the end of the minute.
+            // A busy launcher gets until the end of the minute, or longer when it's updating the environment.
             var due = scheduleDue != null ? InstanceIn(scheduleDue) : null;
+            scheduleWaits = due != null && (scheduleWaits || updatingEnvironments);
             if (due == null || busy) return;
+            bool waited = scheduleWaits;
             scheduleDue = null;
+            scheduleWaits = false;
+            // The run can be over by now, or the schedule turned off.
+            if (waited && (due.ScheduleStart == null || !InSchedule(minute, due.ScheduleStart, due.ScheduleStop)))
+            {
+                Notify("“" + due.Name + "” didn't start on schedule", "The launcher was updating the Python environment.");
+                return;
+            }
             if (running != null && runningFolder == due.Folder) return;
             var problem = LaunchFromOutside(due, true, "schedule", due.ScheduleUpdate);
             if (problem != null) Notify("“" + due.Name + "” didn't start on schedule", problem);

@@ -1782,9 +1782,13 @@ static BOOL FMWriteConfig(NSString *folder, NSString *environment, NSString *run
     else [fm moveItemAtPath:self.replacedPath toPath:self.environmentPath error:nil];
 }
 
+static BOOL FMLibrariesLoad(NSString *python) {
+    return [[NSFileManager defaultManager] isExecutableFileAtPath:python] && FMOutput(python, @[@"-I", @"-c", @"import cv2, numpy, eel, gevent, mss, pynput"]);
+}
+
 // Downloads the runtime as ~/fuzzy-macro-env. One that's already there stays in place until the new one is
-// ready, then goes to the Trash. check makes sure the new one's libraries load first.
-- (BOOL)installEnvironment:(NSDictionary *)runtime check:(BOOL)check progress:(FMProgress)progress error:(NSError **)error {
+// ready, then goes to the Trash. One that works isn't replaced by one that doesn't.
+- (BOOL)installEnvironment:(NSDictionary *)runtime progress:(FMProgress)progress error:(NSError **)error {
     [self finishReplacing];
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *env = self.environmentPath, *replaced = self.replacedPath;
@@ -1801,7 +1805,7 @@ static BOOL FMWriteConfig(NSString *folder, NSString *environment, NSString *run
         NSString *python = [fresh stringByAppendingPathComponent:@"bin/python"];
         ok = FMWriteConfig(fresh, fresh, runtime[@"id"], error);
         progress(-1, @"Checking the new environment");
-        if (ok && check && !FMOutput(python, @[@"-I", @"-c", @"import cv2, numpy, eel, gevent, mss, pynput"])) {
+        if (ok && !FMLibrariesLoad(python) && FMLibrariesLoad([env stringByAppendingPathComponent:@"bin/python"])) {
             ok = NO;
             if (error) *error = [NSError errorWithDomain:@"FuzzyMacroLauncher" code:FMBrokenEnvironment userInfo:@{
                 NSLocalizedDescriptionKey: @"The new Python environment doesn't work on this Mac, so the launcher kept the current one."}];
@@ -1852,6 +1856,10 @@ static BOOL FMNeedsAddon(NSDictionary *addon, NSString *version) {
 
 - (BOOL)updateEnvironmentsChanged:(BOOL *)changed progress:(FMProgress)progress error:(NSError **)error {
     [self finishReplacing];
+    if (!FMExists(self.environmentPath) && FMExists(self.replacedPath)) {
+        if (error) *error = FMError([NSString stringWithFormat:@"The launcher couldn't put “%@” back. Rename it to fuzzy-macro-env.", self.replacedPath]);
+        return NO;
+    }
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *installed = [self installedRuntime];
     NSString *addonsPath = [self.root stringByAppendingPathComponent:@"addons"];
@@ -1888,7 +1896,7 @@ static BOOL FMNeedsAddon(NSDictionary *addon, NSString *version) {
                                      "shared environment.", instance.name]);
         return NO;
     }
-    if (replace && ![self installEnvironment:runtime check:YES progress:progress error:error]) return NO;
+    if (replace && ![self installEnvironment:runtime progress:progress error:error]) return NO;
     for (NSString *name in newer) {
         NSDictionary *addon = newer[name];
         NSString *folder = [addonsPath stringByAppendingPathComponent:addon[@"id"]];
@@ -1932,7 +1940,7 @@ static BOOL FMNeedsAddon(NSDictionary *addon, NSString *version) {
             if (error) *error = FMError(notReady);
             return nil;
         }
-        if (![self installEnvironment:runtime check:NO progress:progress error:error]) return nil;
+        if (![self installEnvironment:runtime progress:progress error:error]) return nil;
     } else if (![fm isExecutableFileAtPath:python]) {
         if (error) *error = FMError(broken);
         return nil;

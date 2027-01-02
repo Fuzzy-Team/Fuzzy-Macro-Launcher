@@ -2345,8 +2345,8 @@ namespace FuzzyMacroLauncher
         }
 
         // Downloads the runtime as fuzzy-macro-env. One that's already there stays in place until the new one is
-        // ready, then goes to the Recycle Bin. check makes sure the new one's libraries load first.
-        void InstallEnvironment(Dictionary<string, object> runtime, bool check, Progress progress)
+        // ready, then goes to the Recycle Bin. One that works isn't replaced by one that doesn't.
+        void InstallEnvironment(Dictionary<string, object> runtime, Progress progress)
         {
             FinishReplacing();
             var id = (string)runtime["id"];
@@ -2367,7 +2367,7 @@ namespace FuzzyMacroLauncher
                     WriteConfig(fresh, fresh, id);
                     var python = Path.Combine(fresh, "Scripts", "python.exe");
                     progress(-1, "Checking the new environment");
-                    if (check && Output(python, "-I -c \"import cv2, numpy, eel, gevent, mss, pynput, onnxruntime\"") == null)
+                    if (!LibrariesLoad(python) && LibrariesLoad(Path.Combine(EnvironmentPath, "Scripts", "python.exe")))
                         throw new BrokenEnvironmentException();
                     SetUpRemote(python, progress);
                     RequireEnvironmentFree();
@@ -2387,6 +2387,11 @@ namespace FuzzyMacroLauncher
                 DeleteFolder(fresh);
             }
             FinishReplacing();
+        }
+
+        static bool LibrariesLoad(string python)
+        {
+            return File.Exists(python) && Output(python, "-I -c \"import cv2, numpy, eel, gevent, mss, pynput, onnxruntime\"") != null;
         }
 
         void SetUpRemote(string python, Progress progress)
@@ -2423,6 +2428,8 @@ namespace FuzzyMacroLauncher
         public bool UpdateEnvironments(Progress progress)
         {
             FinishReplacing();
+            if (!Directory.Exists(EnvironmentPath) && Directory.Exists(ReplacedPath))
+                throw new LauncherException("The launcher couldn't put “" + ReplacedPath + "” back. Rename it to fuzzy-macro-env.");
             var installed = InstalledRuntime();
             var addonsPath = Path.Combine(Root, "addons");
             var folders = Directory.GetDirectories(addonsPath).Where(path => !path.EndsWith(".partial")).ToList();
@@ -2445,7 +2452,7 @@ namespace FuzzyMacroLauncher
 
             var instances = Instances();
             foreach (var instance in instances) RequireKeepRunningOff(instance);
-            if (replace) InstallEnvironment(runtime, true, progress);
+            if (replace) InstallEnvironment(runtime, progress);
             foreach (var path in old)
             {
                 var addon = addons.First(a => kind((string)a["id"]) == kind(Path.GetFileName(path)));
@@ -2487,7 +2494,7 @@ namespace FuzzyMacroLauncher
             {
                 var runtime = (Dictionary<string, object>)platform["runtime"];
                 if (!runtime.ContainsKey("url")) throw new LauncherException(notReady);
-                InstallEnvironment(runtime, false, progress);
+                InstallEnvironment(runtime, progress);
             }
             else if (!File.Exists(python))
             {

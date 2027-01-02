@@ -231,6 +231,8 @@ static BOOL FMInSchedule(NSString *minute, NSString *start, NSString *stop) {
     // Scheduled runs: the minute last checked, like 23:00, and the instance whose start is due this minute.
     NSString *_scheduleMinute;
     NSString *_scheduleDue;
+    // Whether _scheduleDue came due while the environment updated, so it waits past its minute.
+    BOOL _scheduleWaits;
     // Why the next run starts and how the running one was asked to close, for the run history. nil is you.
     NSString *_startReason;
     NSString *_stopReason;
@@ -2475,8 +2477,7 @@ static BOOL FMIsCommitHash(NSString *text) {
     if (![minute isEqualToString:_scheduleMinute]) {
         BOOL first = !_scheduleMinute;
         _scheduleMinute = minute;
-        // A start that came due while the environment updates waits for it.
-        if (!_updatingEnvironments) _scheduleDue = nil;
+        if (!_scheduleWaits) _scheduleDue = nil;
         for (FMInstance *instance in _instances) {
             if (!instance.scheduleStart) continue;
             BOOL runs = _task && [_runningFolder isEqualToString:instance.folder];
@@ -2489,10 +2490,18 @@ static BOOL FMIsCommitHash(NSString *text) {
             }
         }
     }
-    // A busy launcher gets until the end of the minute.
+    // A busy launcher gets until the end of the minute, or longer when it's updating the environment.
     FMInstance *instance = _scheduleDue ? [self instanceInFolder:_scheduleDue] : nil;
+    _scheduleWaits = instance && (_scheduleWaits || _updatingEnvironments);
     if (!instance || _busy) return;
+    BOOL waited = _scheduleWaits;
     _scheduleDue = nil;
+    _scheduleWaits = NO;
+    // The run can be over by now, or the schedule turned off.
+    if (waited && (!instance.scheduleStart || !FMInSchedule(minute, instance.scheduleStart, instance.scheduleStop))) {
+        [self notify:[NSString stringWithFormat:@"“%@” didn't start on schedule", instance.name] body:@"The launcher was updating the Python environment."];
+        return;
+    }
     if (_task && [_runningFolder isEqualToString:instance.folder]) return;
     NSString *problem = [self launchFromOutside:instance autostart:YES reason:@"schedule" update:instance.scheduleUpdate];
     if (problem) [self notify:[NSString stringWithFormat:@"“%@” didn't start on schedule", instance.name] body:problem];
