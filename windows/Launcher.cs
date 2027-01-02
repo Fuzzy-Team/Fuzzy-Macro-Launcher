@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -7,6 +8,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Security;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
@@ -597,6 +599,108 @@ namespace FuzzyMacroLauncher
                 {
                     return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
                 }
+            }
+        }
+
+        // Whether this user is refused any file in the folder. Older launchers ran as administrator, and Python 3.12
+        // gives folders it makes there for temporary use access to administrators only, which files moved out keep.
+        public static bool HasLockedFiles(string folder)
+        {
+            var pending = new Stack<string>();
+            pending.Push(folder);
+            while (pending.Count > 0)
+            {
+                try
+                {
+                    var current = new DirectoryInfo(pending.Pop());
+                    foreach (var entry in current.EnumerateFileSystemInfos())
+                    {
+                        // A link can point anywhere, including back up the tree.
+                        if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                        if (entry is DirectoryInfo)
+                        {
+                            pending.Push(entry.FullName);
+                            continue;
+                        }
+                        try { new FileStream(entry.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete).Dispose(); }
+                        catch (IOException) { } // in use or just removed, which isn't a permission problem
+                    }
+                }
+                catch (UnauthorizedAccessException) { return true; }
+                catch (IOException) { }
+            }
+            return false;
+        }
+
+        public const string RepairArgument = "--repair-permissions";
+        public const string RepairRootArgument = "--root";
+
+        // Gives everything in the folder the permissions of the folder it's in again. Windows asks for administrator
+        // rights first, for another copy of the launcher to do it. Nothing is deleted. False when that was refused or
+        // something is still locked.
+        public static bool RepairPermissions(string folder)
+        {
+            // The folder itself keeps its own permissions unless it's the part that can't be opened. Checked here,
+            // as an administrator can open it either way.
+            var root = "";
+            try { Directory.GetFileSystemEntries(folder); }
+            catch (UnauthorizedAccessException) { root = " " + RepairRootArgument; }
+            catch (IOException) { }
+            try
+            {
+                var info = new ProcessStartInfo(ExePath, RepairArgument + " \"" + folder.TrimEnd('\\') + "\"" + root)
+                {
+                    UseShellExecute = true,
+                    Verb = "runas",
+                };
+                using (var process = Process.Start(info)) process.WaitForExit();
+            }
+            catch (Win32Exception) { return false; }
+            return !HasLockedFiles(folder);
+        }
+
+        // Runs as administrator. Links and junctions are left alone, along with what they point at, so nothing outside
+        // the folder changes. That's why this walks the tree itself instead of using icacls /T.
+        public static void ResetPermissions(string folder, bool includeRoot)
+        {
+            var pending = new Stack<FileSystemInfo>();
+            var root = new DirectoryInfo(folder);
+            if (includeRoot) pending.Push(root);
+            else
+            {
+                try
+                {
+                    foreach (var entry in root.GetFileSystemInfos()) pending.Push(entry);
+                }
+                catch (UnauthorizedAccessException) { pending.Push(root); }
+                catch (IOException) { }
+            }
+            while (pending.Count > 0)
+            {
+                var entry = pending.Pop();
+                try
+                {
+                    var directory = entry as DirectoryInfo;
+                    if (entry != root && (entry.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                    if (directory != null)
+                    {
+                        // Before listing it, which may be what was refused.
+                        var security = new DirectorySecurity();
+                        security.SetAccessRuleProtection(false, false);
+                        directory.SetAccessControl(security);
+                        foreach (var child in directory.GetFileSystemInfos()) pending.Push(child);
+                    }
+                    else
+                    {
+                        var security = new FileSecurity();
+                        security.SetAccessRuleProtection(false, false);
+                        ((FileInfo)entry).SetAccessControl(security);
+                    }
+                }
+                // Whatever can't be reset shows up in the check afterwards.
+                catch (UnauthorizedAccessException) { }
+                catch (IOException) { }
+                catch (InvalidOperationException) { }
             }
         }
 

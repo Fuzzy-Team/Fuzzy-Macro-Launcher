@@ -60,11 +60,12 @@ OPENCV_CP37 = WHEELS + "opencv_python-4.11.0.86-cp37-cp37m-macosx_10_12_x86_64.w
 AIOHTTP_CP37 = WHEELS + "aiohttp-3.7.4.post0-cp37-cp37m-macosx_10_12_x86_64.whl#sha256=5d232cc01fbe8ae0d69c2680ea32af55e0283abfe2a31ce7d3121d296dacd711"
 
 MAC_COMMON = ["numpy<2", "pyautogui", "pillow", "discord-webhook", "pypresence", "fuzzywuzzy",
-              "python-Levenshtein", "pyscreeze<0.1.29", "gevent", "eel", "requests", "pynput", "psutil", "certifi"]
+              "python-Levenshtein", "pyscreeze<0.1.29", "gevent", "eel", "requests", "pynput", "psutil", "certifi",
+              "pyobjc-framework-WebKit"]
 MAC_PY38 = ["discord.py", "aiohttp==3.10.5", "mss==9.0.1"]
 MAC_PY37 = ["discord.py==1.7.3", AIOHTTP_CP37, "mss"]
 OCRMAC = ["opencv-python-headless<4.11", "ocrmac", "pyobjc-framework-CoreML", "pyobjc-framework-ColorSync<12.0",
-          "pyobjc-framework-ApplicationServices"]
+          "pyobjc-framework-ApplicationServices", "pyobjc-framework-ScreenCaptureKit"]
 PYOBJC_BELOW_11 = ["numpy<2", "pyobjc-core<11.0", "pyobjc<11.0"]
 PYOBJC_BELOW_10 = ["numpy<2", "pyobjc-core<10.0", "pyobjc<10.0", "urllib3<2"]
 # Installed with --no-deps on macOS 10.12-10.14 (pyobjc 9.2's ApplicationServices needs CoreText
@@ -85,36 +86,46 @@ WINDOWS_COMMON = ["numpy<2", "opencv-python-headless<4.11", "pyautogui", "pydire
                   "discord-webhook", "discord.py", "aiohttp==3.10.5", "pypresence", "fuzzywuzzy", "python-Levenshtein",
                   "pyscreeze<0.1.29", "gevent", "eel", "requests", "pynput", "psutil", "certifi"]
 
+# The tunnel program streaming uses, at the versions the install_dependencies scripts pick. Older Macs
+# can't run the newer ones.
+CLOUDFLARED_URL = "https://github.com/cloudflare/cloudflared/releases/download/"
+CLOUDFLARED = {
+    "macos-arm64": ("2026.12.2/cloudflared-darwin-arm64.tgz", "9a01239dc2fbdb1af4b7ea7230db612069ae2e6a2ca4466ee70e18b04b7156e3"),
+    "macos-12": ("2025.2.1/cloudflared-darwin-amd64.tgz", "1ef8e2dab7fe4932a3a72b053b38ea4f1ee63a2941780ecfaf8401218bc38748"),
+    "macos-10.12": ("2023.8.2/cloudflared-darwin-amd64.tgz", "154395f8f7da7c3af799f73c07386e16e162152cbb1d8a1e9035db706c03687c"),
+    "windows": ("2026.12.2/cloudflared-windows-amd64.exe", "6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264"),
+}
+
 RUNTIMES = {
     # Apple Silicon, macOS 13+
-    "macos-arm64-2": dict(python="3.9", arch="arm64", macos="13.0", constraints=["numpy<2"],
+    "macos-arm64-3": dict(python="3.9", arch="arm64", macos="13.0", constraints=["numpy<2"], cloudflared="macos-arm64",
                           packages=MAC_COMMON + MAC_PY38 + OCRMAC),
-    "macos-arm64-legacy-1": dict(base="macos-arm64-2", imports=LEGACY + MONTEREY, packages=LEGACY + MONTEREY),
+    "macos-arm64-legacy-2": dict(base="macos-arm64-3", imports=LEGACY + MONTEREY, packages=LEGACY + MONTEREY),
     # Intel, macOS 12+
-    "macos-x86_64-2": dict(python="3.8", arch="x86_64", macos="12.0", constraints=PYOBJC_BELOW_11,
+    "macos-x86_64-3": dict(python="3.8", arch="x86_64", macos="12.0", constraints=PYOBJC_BELOW_11, cloudflared="macos-12",
                            packages=MAC_COMMON + MAC_PY38 + OCRMAC),
-    "macos-x86_64-legacy-1": dict(base="macos-x86_64-2", imports=LEGACY + MONTEREY, packages=LEGACY + MONTEREY),
+    "macos-x86_64-legacy-2": dict(base="macos-x86_64-3", imports=LEGACY + MONTEREY, packages=LEGACY + MONTEREY),
     # Intel, macOS 10.15-11
-    "macos-x86_64-10.15-2": dict(
-        python="3.8", arch="x86_64", macos="10.15", constraints=PYOBJC_BELOW_11,
+    "macos-x86_64-10.15-3": dict(
+        python="3.8", arch="x86_64", macos="10.15", constraints=PYOBJC_BELOW_11, cloudflared="macos-12",
         packages=MAC_COMMON + MAC_PY38 + [OPENCV_CP38, "onnxruntime", "pyobjc-framework-ColorSync<12.0",
                                           "pyobjc-framework-ApplicationServices"]),
-    "macos-x86_64-10.15-easyocr-1": dict(
-        base="macos-x86_64-10.15-2", nodeps=["easyocr"], imports=["torch", "torchvision"],
+    "macos-x86_64-10.15-easyocr-2": dict(
+        base="macos-x86_64-10.15-3", nodeps=["easyocr"], imports=["torch", "torchvision"],
         packages=["torch", "torchvision>=0.5", "scipy", "shapely", "ninja", "pyclipper", "python-bidi", "scikit-image", "PyYAML"]),
-    "macos-x86_64-10.15-legacy-1": dict(base="macos-x86_64-10.15-2", imports=LEGACY, packages=LEGACY),
+    "macos-x86_64-10.15-legacy-2": dict(base="macos-x86_64-10.15-3", imports=LEGACY, packages=LEGACY),
     # Intel, macOS 10.12-10.14
-    "macos-x86_64-10.12-2": dict(
-        python="3.7", arch="x86_64", macos="10.12", constraints=PYOBJC_BELOW_10, nodeps=OLD_PYOBJC,
+    "macos-x86_64-10.12-3": dict(
+        python="3.7", arch="x86_64", macos="10.12", constraints=PYOBJC_BELOW_10, nodeps=OLD_PYOBJC, cloudflared="macos-10.12",
         packages=MAC_COMMON + MAC_PY37 + ["pyobjc-core<11.0", "pyobjc-framework-Cocoa<11.0", OPENCV_CP37, "onnxruntime"]),
     # easyocr 1.7.1 is the last that works with python-bidi 0.4.2, and torch 1.13.1 the last for Python 3.7.
-    "macos-x86_64-10.12-easyocr-1": dict(
-        base="macos-x86_64-10.12-2", nodeps=["easyocr==1.7.1"], imports=["torch", "torchvision"],
+    "macos-x86_64-10.12-easyocr-2": dict(
+        base="macos-x86_64-10.12-3", nodeps=["easyocr==1.7.1"], imports=["torch", "torchvision"],
         packages=["torch==1.13.1", "torchvision==0.14.1", "scipy", "shapely", "pyclipper", "python-bidi==0.4.2", "PyYAML",
                   "ninja", "packaging"]),
     # Windows 10+, 64-bit
-    "windows-x64-2": dict(python="3.12", packages=WINDOWS_COMMON + ["onnxruntime"]),
-    "windows-x64-easyocr-1": dict(base="windows-x64-2", imports=["torch", "torchvision"],
+    "windows-x64-3": dict(python="3.12", packages=WINDOWS_COMMON + ["onnxruntime-directml"], cloudflared="windows"),
+    "windows-x64-easyocr-2": dict(base="windows-x64-3", imports=["torch", "torchvision"],
                                   packages=["torch", "torchvision", "easyocr"]),
 }
 
@@ -147,10 +158,10 @@ def run(*cmd, **kwargs):
     subprocess.run(cmd, check=True, **kwargs)
 
 
-def download(url, sha256):
+def download(url, sha256, name=None):
     cache = os.path.join(ROOT, "build", "cache")
     os.makedirs(cache, exist_ok=True)
-    path = os.path.join(cache, url.rsplit("/", 1)[1].replace("%2B", "+"))
+    path = os.path.join(cache, name or url.rsplit("/", 1)[1].replace("%2B", "+"))
     if not os.path.exists(path):
         print("Downloading", url, flush=True)
         with urllib.request.urlopen(url) as response, open(path + ".part", "wb") as f:
@@ -197,6 +208,22 @@ def macho_files(root):
                 with open(path, "rb") as f:
                     if f.read(4) in MACHO_MAGIC:
                         yield path
+
+
+def add_cloudflared(name, folder):
+    """Puts cloudflared beside Python, where the macro looks first, and returns its path."""
+    url, sha256 = CLOUDFLARED[name]
+    # Every Mac download has the same name apart from its folder
+    archive = download(CLOUDFLARED_URL + url, sha256, url.replace("/", "-"))
+    if archive.endswith(".tgz"):
+        with tarfile.open(archive) as tar:
+            tar.extract("cloudflared", folder)
+        path = os.path.join(folder, "cloudflared")
+        os.chmod(path, 0o755)
+    else:
+        path = os.path.join(folder, "cloudflared.exe")
+        shutil.copy2(archive, path)
+    return path
 
 
 def build_macos(runtime_id, spec):
@@ -258,7 +285,9 @@ def build_macos(runtime_id, spec):
             f.write(text)
     os.chmod(os.path.join(bin_dir, "pip"), 0o755)
     compileall(python, stdlib)
+    cloudflared = add_cloudflared(spec["cloudflared"], bin_dir)
     sign_macos(work, version_dir)
+    run(cloudflared, "--version")
     check_env(["arch", "-" + spec["arch"], os.path.join(bin_dir, "python")], version_dir, bin_dir)
 
     archive = os.path.join(DIST, runtime_id + ".tar.gz")
@@ -335,7 +364,9 @@ def build_windows(runtime_id, spec):
     os.makedirs(scripts)
     shutil.copy2(os.path.join(python_dir, "Lib", "venv", "scripts", "nt", "python.exe"),
                  os.path.join(scripts, "python.exe"))
+    run(add_cloudflared(spec["cloudflared"], scripts), "--version")
     compileall(python, os.path.join(python_dir, "Lib"))
+    run(*python, "-c", "import onnxruntime as o; assert 'DmlExecutionProvider' in o.get_available_providers()")
     check_env([os.path.join(scripts, "python.exe")], python_dir, python_dir)
 
     archive = os.path.join(DIST, runtime_id + ".zip")
