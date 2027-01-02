@@ -6,6 +6,9 @@ typedef void (^FMProgress)(double fraction, NSString *message);
 
 // A problem to show the user as is.
 NSError *FMError(NSString *message);
+// The code of the error for a downloaded environment that doesn't run on this Mac. Downloading it again
+// wouldn't help.
+extern const NSInteger FMBrokenEnvironment;
 
 @interface FMInstance : NSObject
 @property (copy) NSString *folder;
@@ -173,8 +176,17 @@ NSError *FMError(NSString *message);
 - (NSArray<FMCommit *> *)commitsOnBranch:(NSString *)branch error:(NSError **)error;
 // Installs the way installRelease does, from a commit. The instance remembers it for Repair.
 - (BOOL)installCommit:(NSString *)sha into:(FMInstance *)instance progress:(FMProgress)progress error:(NSError **)error;
-// Python from ~/fuzzy-macro-env, downloaded when there is none. replaceEnvironment moves the current
-// one to the Trash first. addonPath is set when the version needs that folder on PYTHONPATH.
+// Called before ~/fuzzy-macro-env is replaced. The window stops the Remote bridge, which runs from it.
+@property (copy) void (^releaseEnvironment)(void);
+// Whether this version of the launcher still has to look for newer environments.
+@property (readonly) BOOL environmentsPending;
+- (void)setEnvironmentsUpdated;
+// Replaces the environment and add-ons the launcher installed when runtimes.json has newer ones. One that
+// install_dependencies.command or the user made is left alone. changed is set when anything was replaced. NO
+// with error when it couldn't finish, which leaves what's installed working.
+- (BOOL)updateEnvironmentsChanged:(BOOL *)changed progress:(FMProgress)progress error:(NSError **)error;
+// Python from ~/fuzzy-macro-env, downloaded when there is none. replaceEnvironment downloads a new one and
+// moves the current one to the Trash. addonPath is set when the version needs that folder on PYTHONPATH.
 - (NSString *)pythonFor:(FMInstance *)instance replaceEnvironment:(BOOL)replace addonPath:(NSString **)addonPath
                progress:(FMProgress)progress error:(NSError **)error;
 // Something known to stop a version of the macro from working on this Mac, from compat.json: title, message,

@@ -1,6 +1,7 @@
 #import "FMLauncher.h"
 #import <CommonCrypto/CommonDigest.h>
 #import "FMPermissions.h"
+#include <libproc.h>
 #include <sys/sysctl.h>
 
 static NSString *const MacroRepo = @"https://github.com/Fuzzy-Team/Fuzzy-Macro";
@@ -16,6 +17,8 @@ static NSString *const LauncherReleaseAPI = @"https://api.github.com/repos/Fuzzy
 NSError *FMError(NSString *message) {
     return [NSError errorWithDomain:@"FuzzyMacroLauncher" code:1 userInfo:@{NSLocalizedDescriptionKey: message}];
 }
+
+const NSInteger FMBrokenEnvironment = 2;
 
 #pragma mark - Versions
 
@@ -1434,8 +1437,13 @@ NSArray<NSString *> *FMRunLines(NSDictionary *run, BOOL runningNow) {
 #pragma mark Manifest
 
 // The newest runtimes.json, or the last one fetched when offline. FUZZY_LAUNCHER_MANIFEST points
-// at another URL or file, for testing runtimes before they're published.
+// at another URL or file, for testing runtimes before they're published. newest refuses the one kept for
+// offline use.
 - (NSDictionary *)manifest:(NSError **)error {
+    return [self manifestNewest:NO error:error];
+}
+
+- (NSDictionary *)manifestNewest:(BOOL)newest error:(NSError **)error {
     NSString *cache = [self.root stringByAppendingPathComponent:@"runtimes.json"];
     NSString *source = [NSProcessInfo processInfo].environment[@"FUZZY_LAUNCHER_MANIFEST"] ?: ManifestURL;
     NSData *data = [source hasPrefix:@"http"] ? FMGet(source, nil) : [NSData dataWithContentsOfFile:source];
@@ -1444,7 +1452,7 @@ NSArray<NSString *> *FMRunLines(NSDictionary *run, BOOL runningNow) {
         [data writeToFile:cache atomically:YES];
         return manifest;
     }
-    manifest = FMReadJSON(cache);
+    manifest = newest ? nil : FMReadJSON(cache);
     if (!manifest && error) *error = FMError(@"Couldn't reach GitHub. Check your internet connection.");
     return manifest;
 }
@@ -1696,6 +1704,216 @@ static NSArray<NSString *> *FMReleaseFiles(NSString *source) {
 
 #pragma mark Python
 
+// Where the environment being replaced stays until the new one is in its place.
+- (NSString *)replacedPath { return [self.environmentPath stringByAppendingString:@".replaced"]; }
+
+// attributesOfItemAtPath also finds a link whose target is gone.
+static BOOL FMExists(NSString *path) {
+    return [[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil] != nil;
+}
+
+// The file makes it a venv, so Python leaves out packages installed for the user's own Python. home is where
+// the environment's Python is. Python ignores the runtime line, which says which one it is. A venv made by
+// Python or install_dependencies.command has another home and no such line.
+static BOOL FMWriteConfig(NSString *folder, NSString *environment, NSString *runtime, NSError **error) {
+    NSString *config = [NSString stringWithFormat:@"home = %@\ninclude-system-site-packages = false\nruntime = %@\n",
+                        [environment stringByAppendingPathComponent:@"bin"], runtime];
+    return [config writeToFile:[folder stringByAppendingPathComponent:@"pyvenv.cfg"] atomically:YES
+                      encoding:NSUTF8StringEncoding error:error];
+}
+
+// The runtimes.json id of the environment the launcher installed, or "" when an older launcher did, which
+// didn't note it. nil when there's none or something else made it.
+- (NSString *)installedRuntime {
+    NSString *env = self.environmentPath;
+    // A link means the user keeps the environment somewhere else.
+    NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath:env error:nil];
+    if (![attributes[NSFileType] isEqualToString:NSFileTypeDirectory]) return nil;
+    NSString *config = [NSString stringWithContentsOfFile:[env stringByAppendingPathComponent:@"pyvenv.cfg"]
+                                                 encoding:NSUTF8StringEncoding error:nil];
+    NSString *home = nil, *runtime = @"";
+    NSCharacterSet *space = [NSCharacterSet whitespaceCharacterSet];
+    for (NSString *line in [config componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        NSRange equals = [line rangeOfString:@"="];
+        if (equals.location == NSNotFound) continue;
+        NSString *key = [[line substringToIndex:equals.location] stringByTrimmingCharactersInSet:space];
+        NSString *value = [[line substringFromIndex:NSMaxRange(equals)] stringByTrimmingCharactersInSet:space];
+        if ([key isEqualToString:@"home"]) home = value;
+        if ([key isEqualToString:@"runtime"]) runtime = value;
+    }
+    return [home isEqualToString:[env stringByAppendingPathComponent:@"bin"]] ? runtime : nil;
+}
+
+- (BOOL)environmentInUse {
+    char root[PATH_MAX];
+    if (!realpath(self.environmentPath.fileSystemRepresentation, root)) return NO;
+    strlcat(root, "/", sizeof root);
+    int count = proc_listallpids(NULL, 0);
+    if (count <= 0) return NO;
+    // Room for programs that start meanwhile.
+    NSMutableData *pids = [NSMutableData dataWithLength:(count + 100) * sizeof(pid_t)];
+    count = proc_listallpids(pids.mutableBytes, (int)pids.length);
+    for (int i = 0; i < count; i++) {
+        char path[PROC_PIDPATHINFO_MAXSIZE];
+        if (proc_pidpath(((pid_t *)pids.bytes)[i], path, sizeof path) > 0 && !strncmp(path, root, strlen(root))) return YES;
+    }
+    return NO;
+}
+
+// Programs that were just closed get a few seconds to end.
+- (BOOL)requireEnvironmentFree:(NSError **)error {
+    if (self.releaseEnvironment) self.releaseEnvironment();
+    for (int tries = 0; [self environmentInUse]; tries++) {
+        if (tries == 20) {
+            if (error) *error = FMError(@"The Python environment is in use. Close every copy of Fuzzy Macro and try again.");
+            return NO;
+        }
+        [NSThread sleepForTimeInterval:0.5];
+    }
+    return YES;
+}
+
+// Finishes a replacement that was cut off: puts the environment back, or trashes the one that was replaced.
+// The next one tries again when it can't.
+- (void)finishReplacing {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (!FMExists(self.replacedPath)) return;
+    if (FMExists(self.environmentPath)) [fm trashItemAtURL:[NSURL fileURLWithPath:self.replacedPath] resultingItemURL:nil error:nil];
+    else [fm moveItemAtPath:self.replacedPath toPath:self.environmentPath error:nil];
+}
+
+static BOOL FMLibrariesLoad(NSString *python) {
+    return [[NSFileManager defaultManager] isExecutableFileAtPath:python] && FMOutput(python, @[@"-I", @"-c", @"import cv2, numpy, eel, gevent, mss, pynput"]);
+}
+
+// Downloads the runtime as ~/fuzzy-macro-env. One that's already there stays in place until the new one is
+// ready, then goes to the Trash. One that works isn't replaced by one that doesn't.
+- (BOOL)installEnvironment:(NSDictionary *)runtime progress:(FMProgress)progress error:(NSError **)error {
+    [self finishReplacing];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *env = self.environmentPath, *replaced = self.replacedPath;
+    NSString *fresh = [env stringByAppendingString:@".new"];
+    BOOL replacing = FMExists(env);
+    if (replacing && FMExists(replaced)) {
+        if (error) *error = FMError([NSString stringWithFormat:@"The launcher couldn't move “%@” to the Trash. Delete it and try again.", replaced]);
+        return NO;
+    }
+    if (replacing && ![self requireEnvironmentFree:error]) return NO;
+    [fm removeItemAtPath:fresh error:nil];
+    BOOL ok = [self fetch:runtime into:fresh message:@"Downloading Python and libraries" progress:progress error:error];
+    if (ok && replacing) {
+        NSString *python = [fresh stringByAppendingPathComponent:@"bin/python"];
+        ok = FMWriteConfig(fresh, fresh, runtime[@"id"], error);
+        progress(-1, @"Checking the new environment");
+        if (ok && !FMLibrariesLoad(python) && FMLibrariesLoad([env stringByAppendingPathComponent:@"bin/python"])) {
+            ok = NO;
+            if (error) *error = [NSError errorWithDomain:@"FuzzyMacroLauncher" code:FMBrokenEnvironment userInfo:@{
+                NSLocalizedDescriptionKey: @"The new Python environment doesn't work on this Mac, so the launcher kept the current one."}];
+        }
+        ok = ok && [self setUpRemote:python progress:progress error:error] && [self requireEnvironmentFree:error];
+    }
+    ok = ok && FMWriteConfig(fresh, env, runtime[@"id"], error);
+    if (ok) progress(-1, @"Installing files");
+    if (ok && replacing) ok = [fm moveItemAtPath:env toPath:replaced error:error];
+    if (ok && ![fm moveItemAtPath:fresh toPath:env error:error]) {
+        ok = NO;
+        if (replacing) [fm moveItemAtPath:replaced toPath:env error:nil];
+    }
+    if (!ok) [fm removeItemAtPath:fresh error:nil];
+    else [self finishReplacing];
+    return ok;
+}
+
+- (BOOL)setUpRemote:(NSString *)python progress:(FMProgress)progress error:(NSError **)error {
+    NSString *installer = [[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"remote"] stringByAppendingPathComponent:@"install.py"];
+    progress(-1, @"Preparing Remote");
+    if ([[NSFileManager defaultManager] fileExistsAtPath:installer] && FMRun(python, @[@"-s", installer], error)) return YES;
+    if (error && !*error) *error = FMError(@"Remote setup failed. Check your internet connection and try Launch again.");
+    return NO;
+}
+
+- (BOOL)environmentsPending {
+    return ![[self settings][@"environmentsVersion"] isEqual:self.launcherVersion];
+}
+
+- (void)setEnvironmentsUpdated {
+    NSMutableDictionary *settings = [self settings];
+    settings[@"environmentsVersion"] = self.launcherVersion;
+    [self saveSettings:settings];
+}
+
+// An id ends in a number that goes up with each build.
+static NSString *FMRuntimeKind(NSString *runtime) {
+    return [runtime stringByReplacingOccurrencesOfString:@"-\\d+$" withString:@"" options:NSRegularExpressionSearch
+                                                   range:NSMakeRange(0, runtime.length)];
+}
+
+// Whether a version of Fuzzy Macro is one the add-on is for.
+static BOOL FMNeedsAddon(NSDictionary *addon, NSString *version) {
+    return FMCompareVersions(version, addon[@"through"]) != NSOrderedDescending
+        && !(addon[@"from"] && FMCompareVersions(version, addon[@"from"]) == NSOrderedAscending);
+}
+
+- (BOOL)updateEnvironmentsChanged:(BOOL *)changed progress:(FMProgress)progress error:(NSError **)error {
+    [self finishReplacing];
+    if (!FMExists(self.environmentPath) && FMExists(self.replacedPath)) {
+        if (error) *error = FMError([NSString stringWithFormat:@"The launcher couldn't put “%@” back. Rename it to fuzzy-macro-env.", self.replacedPath]);
+        return NO;
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *installed = [self installedRuntime];
+    NSString *addonsPath = [self.root stringByAppendingPathComponent:@"addons"];
+    NSMutableArray<NSString *> *folders = [NSMutableArray array];
+    for (NSString *name in [fm contentsOfDirectoryAtPath:addonsPath error:nil]) {
+        if (![name hasPrefix:@"."] && ![name hasSuffix:@".partial"]) [folders addObject:name];
+    }
+    if (!self.platform || (!installed && !folders.count)) return YES;
+
+    progress(-1, @"Checking for updates");
+    NSDictionary *manifest = [self manifestNewest:YES error:error];
+    if (!manifest) return NO;
+    NSDictionary *platform = manifest[@"platforms"][self.platform];
+    if (![platform isKindOfClass:[NSDictionary class]]) return YES;
+    NSDictionary *runtime = platform[@"runtime"];
+    BOOL replace = installed && ![installed isEqualToString:runtime[@"id"]] && runtime[@"url"];
+    // The add-ons with a newer build, by the name of the folder each replaces.
+    NSMutableDictionary<NSString *, NSDictionary *> *newer = [NSMutableDictionary dictionary];
+    for (NSString *name in folders) {
+        for (NSDictionary *addon in platform[@"addons"]) {
+            if ([addon[@"id"] isEqualToString:name]) {
+                newer[name] = nil;
+                break;
+            }
+            if (!newer[name] && [FMRuntimeKind(addon[@"id"]) isEqualToString:FMRuntimeKind(name)]) newer[name] = addon;
+        }
+    }
+    if (!replace && !newer.count) return YES;
+
+    NSArray<FMInstance *> *instances = [self instances];
+    for (FMInstance *instance in instances) {
+        if (![self.keepAlive isOnForFolder:instance.folder]) continue;
+        if (error) *error = FMError([NSString stringWithFormat:@"Turn off Keep Running for “%@” before changing its files or repairing the "
+                                     "shared environment.", instance.name]);
+        return NO;
+    }
+    if (replace && ![self installEnvironment:runtime progress:progress error:error]) return NO;
+    for (NSString *name in newer) {
+        NSDictionary *addon = newer[name];
+        NSString *folder = [addonsPath stringByAppendingPathComponent:addon[@"id"]];
+        BOOL needed = NO;
+        for (FMInstance *instance in instances) {
+            NSString *version = instance.version;
+            if (version && FMNeedsAddon(addon, version)) needed = YES;
+        }
+        // Launching downloads one that isn't needed yet.
+        if (needed && addon[@"url"] && ![fm fileExistsAtPath:folder]
+            && ![self fetch:addon into:folder message:@"Downloading libraries for older versions" progress:progress error:error]) return NO;
+        if (![fm trashItemAtURL:[NSURL fileURLWithPath:[addonsPath stringByAppendingPathComponent:name]] resultingItemURL:nil error:error]) return NO;
+    }
+    *changed = YES;
+    return YES;
+}
+
 - (NSString *)pythonFor:(FMInstance *)instance replaceEnvironment:(BOOL)replace addonPath:(NSString **)addonPath
                progress:(FMProgress)progress error:(NSError **)error {
     NSString *version = instance.version;
@@ -1714,44 +1932,27 @@ static NSArray<NSString *> *FMReleaseFiles(NSString *source) {
     NSString *broken = @"The Python environment in your home folder (fuzzy-macro-env) doesn't work. Repair replaces it.";
 
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *env = self.environmentPath;
-    NSString *python = [env stringByAppendingPathComponent:@"bin/python"];
-    // attributesOfItemAtPath also finds a link whose target is gone.
-    BOOL exists = [fm attributesOfItemAtPath:env error:nil] != nil;
-    if (replace && exists) {
-        if (![fm trashItemAtURL:[NSURL fileURLWithPath:env] resultingItemURL:nil error:error]) return nil;
-        exists = NO;
-    }
-    if (!exists) {
+    NSString *python = [self.environmentPath stringByAppendingPathComponent:@"bin/python"];
+    [self finishReplacing];
+    if (replace || !FMExists(self.environmentPath)) {
         NSDictionary *runtime = platform[@"runtime"];
         if (!runtime[@"url"]) {
             if (error) *error = FMError(notReady);
             return nil;
         }
-        if (![self fetch:runtime into:env message:@"Downloading Python and libraries" progress:progress error:error]) return nil;
-        // Makes it a venv, so Python leaves out packages installed for the user's own Python.
-        NSString *config = [NSString stringWithFormat:@"home = %@\ninclude-system-site-packages = false\n",
-                            [env stringByAppendingPathComponent:@"bin"]];
-        if (![config writeToFile:[env stringByAppendingPathComponent:@"pyvenv.cfg"] atomically:YES
-                        encoding:NSUTF8StringEncoding error:error]) return nil;
+        if (![self installEnvironment:runtime progress:progress error:error]) return nil;
     } else if (![fm isExecutableFileAtPath:python]) {
         if (error) *error = FMError(broken);
         return nil;
     }
 
-    NSString *installer = [[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"remote"] stringByAppendingPathComponent:@"install.py"];
-    progress(-1, @"Preparing Remote");
-    if (![fm fileExistsAtPath:installer] || !FMRun(python, @[@"-s", installer], error)) {
-        if (error && !*error) *error = FMError(@"Remote setup failed. Check your internet connection and try Launch again.");
-        return nil;
-    }
+    if (![self setUpRemote:python progress:progress error:error]) return nil;
 
     // Older versions need extra libraries on PYTHONPATH. An environment set up for such a version can have
     // them already, which the module check finds.
     NSMutableArray *folders = [NSMutableArray array];
     for (NSDictionary *addon in platform[@"addons"]) {
-        if (FMCompareVersions(version, addon[@"through"]) == NSOrderedDescending) continue;
-        if (addon[@"from"] && FMCompareVersions(version, addon[@"from"]) == NSOrderedAscending) continue;
+        if (!FMNeedsAddon(addon, version)) continue;
         NSString *check = [NSString stringWithFormat:@"import importlib.util, sys; print('%%d.%%d' %% sys.version_info[:2], "
                            "importlib.util.find_spec('%@') is not None)", addon[@"module"] ?: @"easyocr"];
         NSString *found = FMOutput(python, @[@"-s", @"-c", check]);
