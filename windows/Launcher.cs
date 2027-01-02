@@ -8,6 +8,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Security;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
@@ -631,30 +632,65 @@ namespace FuzzyMacroLauncher
             return false;
         }
 
+        public const string RepairArgument = "--repair-permissions";
+
         // Gives everything in the folder the permissions of the folder it's in again. Windows asks for administrator
-        // rights first. Nothing is deleted. False when that was refused or something is still locked.
+        // rights first, for another copy of the launcher to do it. Nothing is deleted. False when that was refused or
+        // something is still locked.
         public static bool RepairPermissions(string folder)
         {
-            // The folder itself keeps its own permissions unless it's the part that can't be opened.
-            var target = folder.TrimEnd('\\');
             try
             {
-                Directory.GetFileSystemEntries(folder);
-                target += "\\*";
-            }
-            catch (UnauthorizedAccessException) { }
-            try
-            {
-                var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "icacls.exe"), "\"" + target + "\" /reset /T /C /L /Q")
+                var info = new ProcessStartInfo(ExePath, RepairArgument + " \"" + folder.TrimEnd('\\') + "\"")
                 {
                     UseShellExecute = true,
                     Verb = "runas",
-                    WindowStyle = ProcessWindowStyle.Hidden,
                 };
                 using (var process = Process.Start(info)) process.WaitForExit();
             }
             catch (Win32Exception) { return false; }
             return !HasLockedFiles(folder);
+        }
+
+        // Runs as administrator. Links and junctions are left alone, along with what they point at, so nothing outside
+        // the folder changes. That's why this walks the tree itself instead of using icacls /T.
+        public static void ResetPermissions(string folder)
+        {
+            var pending = new Stack<FileSystemInfo>();
+            var root = new DirectoryInfo(folder);
+            // The folder itself keeps its own permissions unless it's the part that can't be opened.
+            try
+            {
+                foreach (var entry in root.GetFileSystemInfos()) pending.Push(entry);
+            }
+            catch (UnauthorizedAccessException) { pending.Push(root); }
+            while (pending.Count > 0)
+            {
+                var entry = pending.Pop();
+                try
+                {
+                    var directory = entry as DirectoryInfo;
+                    if (entry != root && (entry.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                    if (directory != null)
+                    {
+                        // Before listing it, which may be what was refused.
+                        var security = new DirectorySecurity();
+                        security.SetAccessRuleProtection(false, false);
+                        directory.SetAccessControl(security);
+                        foreach (var child in directory.GetFileSystemInfos()) pending.Push(child);
+                    }
+                    else
+                    {
+                        var security = new FileSecurity();
+                        security.SetAccessRuleProtection(false, false);
+                        ((FileInfo)entry).SetAccessControl(security);
+                    }
+                }
+                // Whatever can't be reset shows up in the check afterwards.
+                catch (UnauthorizedAccessException) { }
+                catch (IOException) { }
+                catch (InvalidOperationException) { }
+            }
         }
 
         string remoteFolder;

@@ -1191,38 +1191,52 @@ namespace FuzzyMacroLauncher
         void Launch(Instance instance, bool autostart, bool unattended)
         {
             restartToken++;
-            string python = null, addon = null;
-            bool sync = SyncingProfiles, locked = false;
-            Work(report =>
-            {
-                locked = Launcher.HasLockedFiles(instance.MacroPath);
-                if (sync) launcher.SyncProfiles(null);
-                python = launcher.PythonFor(instance, false, report, out addon);
-            }, ok =>
+            bool locked = false;
+            Work(report => locked = Launcher.HasLockedFiles(instance.MacroPath), ok =>
             {
                 if (!ok && unattended) Notify("“" + instance.Name + "” didn't start", "The launcher shows what went wrong.");
                 if (!ok) return;
-                Action start = () => Start(instance, python, addon, autostart, unattended);
+                // Locked files can stop the setup itself, so they're fixed before it.
+                Action setUp = () => SetUpAndStart(instance, autostart, unattended);
                 if (!locked)
                 {
-                    start();
+                    setUp();
                     return;
                 }
                 if (unattended)
                 {
                     // Nobody is there to answer Windows' administrator prompt.
                     Notify("“" + instance.Name + "” has locked files", "Launch it from the launcher to fix their permissions.");
-                    start();
+                    setUp();
                     return;
                 }
-                if (Dialogs.Choose(this, "Fix file permissions?", "Some files of “" + instance.Name + "” can only be opened by an administrator, which an older launcher can leave behind. Windows will ask for permission to fix them. Nothing is deleted.", "Fix", "Cancel") != 0) return;
+                // Busy while asking, so a schedule or link doesn't start another macro meanwhile.
+                busy = true;
+                var choice = Dialogs.Choose(this, "Fix file permissions?", "Some files of “" + instance.Name + "” can only be opened by an administrator, which an older launcher can leave behind. Windows will ask for permission to fix them. Nothing is deleted.", "Fix", "Cancel");
+                busy = false;
+                if (choice != 0) return;
                 bool repaired = false;
                 Work(report => repaired = Launcher.RepairPermissions(instance.MacroPath), done =>
                 {
                     if (!done) return;
-                    if (repaired) start();
+                    if (repaired) setUp();
                     else MessageBox.Show(this, "Some files are still locked. Click Launch to try again and choose Yes when Windows asks.", "Fuzzy Macro couldn't start", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 });
+            });
+        }
+
+        void SetUpAndStart(Instance instance, bool autostart, bool unattended)
+        {
+            string python = null, addon = null;
+            bool sync = SyncingProfiles;
+            Work(report =>
+            {
+                if (sync) launcher.SyncProfiles(null);
+                python = launcher.PythonFor(instance, false, report, out addon);
+            }, ok =>
+            {
+                if (ok) Start(instance, python, addon, autostart, unattended);
+                else if (unattended) Notify("“" + instance.Name + "” didn't start", "The launcher shows what went wrong.");
             });
         }
 
