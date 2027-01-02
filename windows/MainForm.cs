@@ -1192,15 +1192,37 @@ namespace FuzzyMacroLauncher
         {
             restartToken++;
             string python = null, addon = null;
-            bool sync = SyncingProfiles;
+            bool sync = SyncingProfiles, locked = false;
             Work(report =>
             {
+                locked = Launcher.HasLockedFiles(instance.MacroPath);
                 if (sync) launcher.SyncProfiles(null);
                 python = launcher.PythonFor(instance, false, report, out addon);
             }, ok =>
             {
                 if (!ok && unattended) Notify("“" + instance.Name + "” didn't start", "The launcher shows what went wrong.");
-                if (ok) Start(instance, python, addon, autostart, unattended);
+                if (!ok) return;
+                Action start = () => Start(instance, python, addon, autostart, unattended);
+                if (!locked)
+                {
+                    start();
+                    return;
+                }
+                if (unattended)
+                {
+                    // Nobody is there to answer Windows' administrator prompt.
+                    Notify("“" + instance.Name + "” has locked files", "Launch it from the launcher to fix their permissions.");
+                    start();
+                    return;
+                }
+                if (Dialogs.Choose(this, "Fix file permissions?", "Some files of “" + instance.Name + "” can only be opened by an administrator, which an older launcher can leave behind. Windows will ask for permission to fix them. Nothing is deleted.", "Fix", "Cancel") != 0) return;
+                bool repaired = false;
+                Work(report => repaired = Launcher.RepairPermissions(instance.MacroPath), done =>
+                {
+                    if (!done) return;
+                    if (repaired) start();
+                    else MessageBox.Show(this, "Some files are still locked. Click Launch to try again and choose Yes when Windows asks.", "Fuzzy Macro couldn't start", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                });
             });
         }
 

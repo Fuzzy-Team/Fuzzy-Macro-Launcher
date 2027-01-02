@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -598,6 +599,62 @@ namespace FuzzyMacroLauncher
                     return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
                 }
             }
+        }
+
+        // Whether this user is refused any file in the folder. Older launchers ran as administrator, and Python 3.12
+        // gives folders it makes there for temporary use access to administrators only, which files moved out keep.
+        public static bool HasLockedFiles(string folder)
+        {
+            var pending = new Stack<string>();
+            pending.Push(folder);
+            while (pending.Count > 0)
+            {
+                try
+                {
+                    var current = new DirectoryInfo(pending.Pop());
+                    foreach (var entry in current.EnumerateFileSystemInfos())
+                    {
+                        // A link can point anywhere, including back up the tree.
+                        if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                        if (entry is DirectoryInfo)
+                        {
+                            pending.Push(entry.FullName);
+                            continue;
+                        }
+                        try { new FileStream(entry.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete).Dispose(); }
+                        catch (IOException) { } // in use or just removed, which isn't a permission problem
+                    }
+                }
+                catch (UnauthorizedAccessException) { return true; }
+                catch (IOException) { }
+            }
+            return false;
+        }
+
+        // Gives everything in the folder the permissions of the folder it's in again. Windows asks for administrator
+        // rights first. Nothing is deleted. False when that was refused or something is still locked.
+        public static bool RepairPermissions(string folder)
+        {
+            // The folder itself keeps its own permissions unless it's the part that can't be opened.
+            var target = folder.TrimEnd('\\');
+            try
+            {
+                Directory.GetFileSystemEntries(folder);
+                target += "\\*";
+            }
+            catch (UnauthorizedAccessException) { }
+            try
+            {
+                var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "icacls.exe"), "\"" + target + "\" /reset /T /C /L /Q")
+                {
+                    UseShellExecute = true,
+                    Verb = "runas",
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                };
+                using (var process = Process.Start(info)) process.WaitForExit();
+            }
+            catch (Win32Exception) { return false; }
+            return !HasLockedFiles(folder);
         }
 
         string remoteFolder;
