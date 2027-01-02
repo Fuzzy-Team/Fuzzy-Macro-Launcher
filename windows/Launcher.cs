@@ -633,15 +633,22 @@ namespace FuzzyMacroLauncher
         }
 
         public const string RepairArgument = "--repair-permissions";
+        public const string RepairRootArgument = "--root";
 
         // Gives everything in the folder the permissions of the folder it's in again. Windows asks for administrator
         // rights first, for another copy of the launcher to do it. Nothing is deleted. False when that was refused or
         // something is still locked.
         public static bool RepairPermissions(string folder)
         {
+            // The folder itself keeps its own permissions unless it's the part that can't be opened. Checked here,
+            // as an administrator can open it either way.
+            var root = "";
+            try { Directory.GetFileSystemEntries(folder); }
+            catch (UnauthorizedAccessException) { root = " " + RepairRootArgument; }
+            catch (IOException) { }
             try
             {
-                var info = new ProcessStartInfo(ExePath, RepairArgument + " \"" + folder.TrimEnd('\\') + "\"")
+                var info = new ProcessStartInfo(ExePath, RepairArgument + " \"" + folder.TrimEnd('\\') + "\"" + root)
                 {
                     UseShellExecute = true,
                     Verb = "runas",
@@ -654,16 +661,20 @@ namespace FuzzyMacroLauncher
 
         // Runs as administrator. Links and junctions are left alone, along with what they point at, so nothing outside
         // the folder changes. That's why this walks the tree itself instead of using icacls /T.
-        public static void ResetPermissions(string folder)
+        public static void ResetPermissions(string folder, bool includeRoot)
         {
             var pending = new Stack<FileSystemInfo>();
             var root = new DirectoryInfo(folder);
-            // The folder itself keeps its own permissions unless it's the part that can't be opened.
-            try
+            if (includeRoot) pending.Push(root);
+            else
             {
-                foreach (var entry in root.GetFileSystemInfos()) pending.Push(entry);
+                try
+                {
+                    foreach (var entry in root.GetFileSystemInfos()) pending.Push(entry);
+                }
+                catch (UnauthorizedAccessException) { pending.Push(root); }
+                catch (IOException) { }
             }
-            catch (UnauthorizedAccessException) { pending.Push(root); }
             while (pending.Count > 0)
             {
                 var entry = pending.Pop();

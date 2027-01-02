@@ -24,9 +24,9 @@ namespace FuzzyMacroLauncher
         static void Main(string[] args)
         {
             // Started as administrator by Launcher.RepairPermissions, while the launcher that asked is still open.
-            if (args.Length == 2 && args[0] == Launcher.RepairArgument)
+            if (args.Length >= 2 && args[0] == Launcher.RepairArgument)
             {
-                Launcher.ResetPermissions(args[1]);
+                Launcher.ResetPermissions(args[1], args.Contains(Launcher.RepairRootArgument));
                 return;
             }
             Application.EnableVisualStyles();
